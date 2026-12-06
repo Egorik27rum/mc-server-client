@@ -38,6 +38,7 @@ class FileWorkspace(QObject):
         if self.job is not None:
             self.job[0].cancel()
             self.job = None
+        self.window.copied_remote_file = None
         self.files = ServerFiles(session) if session else None
         self.root_loaded = False
         self.window.tree.clear()
@@ -55,6 +56,50 @@ class FileWorkspace(QObject):
             return
         self.submit("Загрузка дерева…", self.files.list, "",
                     completed=self.replace_root)
+
+    def refresh_loaded_directories(self, paths):
+        if not self.files or self.job is not None:
+            return
+        items = {}
+        for path in paths:
+            item = self.window.tree.topLevelItem(0)
+            for part in path.split("/") if path else ():
+                if item is None:
+                    break
+                item = next((item.child(i) for i in range(item.childCount())
+                             if item.child(i).data(0, DIRECTORY) and item.child(i).text(0) == part), None)
+            if item is not None and item.data(0, LOADED):
+                items[path] = item
+        if not items:
+            return
+        files = self.files
+
+        def read_entries():
+            return {path: files.list(path) for path in items}
+
+        def refresh(results):
+            for path, entries in sorted(results.items(), key=lambda pair: -len(pair[0].split("/")) if pair[0] else 0):
+                self.update_directory(items[path], entries)
+            self.window.filter_tree(self.window.filter.text())
+
+        self.submit("Обновление файлов…", read_entries, completed=refresh)
+
+    def update_directory(self, directory, entries):
+        base = directory.data(0, PATH)
+        existing = {directory.child(i).data(0, PATH): directory.child(i)
+                    for i in range(directory.childCount())}
+        with QSignalBlocker(self.window.tree):
+            for name, folder in entries:
+                path = f"{base}/{name}" if base else name
+                child = existing.pop(path, None)
+                if child is not None and child.data(0, DIRECTORY) != folder:
+                    directory.removeChild(child)
+                    child = None
+                if child is None:
+                    self.make_item(directory, name, path, folder)
+            for child in existing.values():
+                directory.removeChild(child)
+            directory.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicatorWhenChildless)
 
     def replace_root(self, entries):
         tree = self.window.tree
