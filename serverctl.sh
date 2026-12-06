@@ -36,7 +36,10 @@ start() {
 }
 
 send() {
-    tm send-keys -t "$target:" -l -- "$1" \; send-keys -t "$target:" Enter
+    # Give tmux command text as data. A trailing semicolon in a command
+    # argument would otherwise be parsed as a tmux command separator.
+    printf '%s' "$1" | tm load-buffer -b mc-command -
+    tm paste-buffer -d -b mc-command -t "$target:" \; send-keys -t "$target:" Enter
 }
 
 stop() {
@@ -62,7 +65,42 @@ stop() {
     fail 'Stop timed out. The process was left alone so world saving can finish.'
 }
 
-[[ $# == 1 ]] || fail 'Usage: serverctl.sh status|logs|start|stop|restart|command'
+follow_logs() (
+    command -v tail >/dev/null || fail 'tail is missing from PATH'
+    tail -n 100 -F -- logs/latest.log &
+    tail_pid=$!
+    # SSH stdin stays open for the life of the log subscription.
+    trap 'kill "$tail_pid" 2>/dev/null || true; wait "$tail_pid" 2>/dev/null || true' EXIT
+    trap 'exit 0' HUP INT TERM
+    while IFS= read -r _; do :; done
+)
+
+catalog() {
+    local log=logs/latest.log file_id size current_id
+    local -a pipeline_status
+    running || fail 'Managed server is stopped'
+    read -r file_id size < <(stat -Lc '%d:%i %s' -- "$log" 2>/dev/null) ||
+        fail 'Minecraft log is not ready'
+    send help
+    # Read only output written since the request, allowing the server thread
+    # to reply asynchronously. The UI treats this bounded snapshot as partial.
+    timeout 4s tail -c "+$((size + 1))" -f -s 0.2 -- "$log" | head -c 262144 || {
+        pipeline_status=("${PIPESTATUS[@]}")
+        case "${pipeline_status[0]}:${pipeline_status[1]}" in
+            124:0|141:0) ;;
+            *) fail 'Could not read Minecraft help from the log' ;;
+        esac
+    }
+    current_id=$(stat -Lc '%d:%i' -- "$log" 2>/dev/null) || fail 'Minecraft log is not ready'
+    [[ $file_id == "$current_id" ]] || fail 'Minecraft log rotated during help; try again'
+}
+
+[[ $# == 1 ]] || fail 'Usage: serverctl.sh status|logs|logs-live|catalog|start|stop|restart|command'
+case "$1" in
+    status|start|stop|restart|command|catalog)
+        command -v tmux >/dev/null || fail 'tmux is missing from PATH'
+        ;;
+esac
 case "$1" in
     status)
         if running; then echo running
@@ -74,7 +112,10 @@ case "$1" in
         # Follow the name so reconnects and Minecraft log rotation work.
         exec tail -n 100 -F -- logs/latest.log
         ;;
-    start|stop|restart|command)
+    logs-live)
+        follow_logs
+        ;;
+    start|stop|restart|command|catalog)
         if [[ $1 == command ]]; then
             IFS= read -r command || fail 'Expected one command line on stdin'
             [[ -n ${command//[[:space:]]/} && ! $command =~ [[:cntrl:]] ]] ||
@@ -82,11 +123,13 @@ case "$1" in
         fi
         umask 077
         exec 9>.serverctl.lock
-        flock -x 9
+        command -v flock >/dev/null || fail 'flock is missing from PATH'
+        flock -x -w 8 9 || fail 'Another server operation is in progress. Try again shortly.'
         case "$1" in
             start) start ;;
             stop) stop ;;
             restart) stop && start ;;
+            catalog) catalog ;;
             command)
                 running || fail 'Managed server is stopped'
                 send "$command"

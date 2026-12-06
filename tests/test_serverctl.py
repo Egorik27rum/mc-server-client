@@ -24,10 +24,19 @@ if action == "new-session":
     assert args[-2:] == ["./start.sh", "nogui"]
     active.touch()
     record = "start"
-elif action == "send-keys":
-    assert args[:4] == ["-t", "=mc-server:", "-l", "--"]
-    assert args[5:] == [";", "send-keys", "-t", "=mc-server:", "Enter"]
-    record = args[4]
+elif action == "load-buffer":
+    assert args == ["-b", "mc-command", "-"]
+    Path("tmux-buffer").write_bytes(sys.stdin.buffer.read())
+    sys.exit(0)
+elif action == "paste-buffer":
+    assert args == ["-d", "-b", "mc-command", "-t", "=mc-server:",
+                    ";", "send-keys", "-t", "=mc-server:", "Enter"]
+    buffer = Path("tmux-buffer")
+    record = buffer.read_text(encoding="utf-8")
+    buffer.unlink()
+    if record == "help":
+        with Path("logs/latest.log").open("a") as server_log:
+            print("[12:00:01] [Server thread/INFO]: /list", file=server_log)
     if record == "stop" and not os.getenv("FAKE_STUCK"):
         active.unlink()
 else:
@@ -65,7 +74,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.invoke("start").returncode, 0)
         self.assertEqual(self.invoke("status").stdout.strip(), "running")
         self.assertEqual(self.invoke("start").stdout.strip(), "already running")
-        command = "say $(touch unexpected); &"
+        command = "say $(touch unexpected); & ;"
         self.assertEqual(self.invoke("command", command + "\n").returncode, 0)
         self.assertNotEqual(self.invoke("command", "say \x1b\n").returncode, 0)
         self.assertEqual(self.invoke("restart").returncode, 0)
@@ -81,6 +90,17 @@ class ServerTest(unittest.TestCase):
         self.assertIn("timed out", result.stderr)
         self.assertEqual(self.invoke("status").stdout.strip(), "running")
         self.assertEqual(self.recorded(), ["start", "stop"])
+
+    def test_catalog_reads_new_output_and_uses_fixed_help_command(self):
+        self.assertNotEqual(self.invoke("catalog").returncode, 0)
+        self.assertEqual(self.invoke("start").returncode, 0)
+        log = self.directory / "logs" / "latest.log"
+        log.parent.mkdir()
+        log.write_text("[12:00:00] [Server thread/INFO]: /old-usage\n", encoding="utf-8")
+        result = self.invoke("catalog")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "[12:00:01] [Server thread/INFO]: /list")
+        self.assertEqual(self.recorded(), ["start", "help"])
 
     def test_concurrent_starts(self):
         processes = [

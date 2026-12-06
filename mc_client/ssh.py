@@ -1,0 +1,117 @@
+"""OpenSSH transport and ownership of the session's local processes."""
+
+from contextlib import contextmanager
+from io import TextIOWrapper
+import os
+import re
+import subprocess
+from threading import Event, Lock
+
+
+ACTIONS = {"status", "logs", "logs-live", "start", "stop", "restart", "command", "catalog"}
+OPERATION_TIMEOUT = 150
+REQUEST_TIMEOUTS = {"status": 15, "catalog": 25}
+HOST = re.compile(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9_:\[][a-zA-Z0-9_.:\[\]%-]*")
+PROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def validate_host(host):
+    if not HOST.fullmatch(host):
+        raise ValueError("Укажите алиас OpenSSH или адрес в формате пользователь@хост.")
+
+
+def ssh_args(host, action):
+    if action not in ACTIONS:
+        raise ValueError("Неизвестное действие.")
+    return ssh_options(host) + [host, 'bash "$HOME/mc-server/serverctl.sh" ' + action]
+
+
+def ssh_options(host):
+    validate_host(host)
+    return [
+        "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10",
+        "-o", "ServerAliveCountMax=2",
+    ]
+
+
+class SshSession:
+    def __init__(self, host):
+        validate_host(host)
+        self.host = host
+        self.closed = Event()
+        self._lock = Lock()
+        self._children = set()
+
+    @contextmanager
+    def _open(self, action, *, stdin, stderr):
+        with self.open_process(ssh_args(self.host, action), stdin=stdin, stderr=stderr) as child:
+            yield child
+
+    @contextmanager
+    def open_process(self, args, *, stdin, stderr):
+        with self._lock:
+            if self.closed.is_set():
+                raise RuntimeError("SSH-соединение закрыто.")
+            child = subprocess.Popen(
+                args, stdin=stdin, stdout=subprocess.PIPE,
+                stderr=stderr, creationflags=PROCESS_FLAGS,
+            )
+            self._children.add(child)
+        try:
+            with child:
+                yield child
+        finally:
+            with self._lock:
+                self._children.discard(child)
+
+    def send(self, action, command=None):
+        data = None
+        if action == "command":
+            if not command or not command.strip() or any(
+                ord(char) < 32 or ord(char) == 127 for char in command
+            ):
+                raise ValueError("Введите одну непустую команду Minecraft.")
+            # Binary stdin preserves a single LF with native Windows OpenSSH.
+            data = (command + "\n").encode("utf-8")
+        stdin = subprocess.PIPE if data is not None else subprocess.DEVNULL
+        with self._open(action, stdin=stdin, stderr=subprocess.PIPE) as child:
+            try:
+                output, error = child.communicate(
+                    data, timeout=REQUEST_TIMEOUTS.get(action, OPERATION_TIMEOUT),
+                )
+            except subprocess.TimeoutExpired as exc:
+                child.kill()
+                child.communicate()
+                raise RuntimeError("Истекло время ожидания ответа SSH.") from exc
+            if child.returncode:
+                raise RuntimeError(error.decode("utf-8", "replace").strip()
+                                   or f"Код выхода SSH {child.returncode}")
+        return output.decode("utf-8", "replace").strip()
+
+    def logs(self):
+        with self._open("logs-live", stdin=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+            stream = TextIOWrapper(child.stdout, encoding="utf-8", errors="replace")
+            while not self.closed.is_set():
+                # Limit reads as well as queue depth so a single long line cannot stall Tk.
+                chunk = stream.readline(4096)
+                if not chunk:
+                    break
+                yield chunk
+            # stdout can close before the process exits.
+            if child.poll() is None:
+                child.terminate()
+
+    def close(self):
+        with self._lock:
+            self.closed.set()
+            for child in self._children:
+                if child.poll() is None:
+                    try:
+                        child.terminate()
+                    except ProcessLookupError:
+                        pass
+
+
+def send_action(host, action, command=None):
+    return SshSession(host).send(action, command)

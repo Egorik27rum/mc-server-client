@@ -1,0 +1,496 @@
+"""Main Qt Widgets window for the server workspace."""
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import (
+    QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+    QSplitter, QTabBar, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .log_styles import LOG_COLORS, split_log
+from .qt_command import CommandLine
+from .qt_demo import DIRECTORIES, FILES, LOG
+from .qt_editor import Editor, Minimap
+from .qt_quick_commands import QuickCommands
+from .qt_style import STYLE
+
+
+def panel(name, layout_type, margins=(0, 0, 0, 0), spacing=0):
+    widget = QWidget()
+    widget.setObjectName(name)
+    layout = layout_type(widget)
+    layout.setContentsMargins(*margins)
+    layout.setSpacing(spacing)
+    return widget, layout
+
+
+def label(text, *, name="", muted=False):
+    widget = QLabel(text)
+    widget.setObjectName(name)
+    if muted:
+        widget.setProperty("muted", True)
+    return widget
+
+
+def button(text, *, name="", flat=False):
+    widget = QPushButton(text)
+    widget.setObjectName(name)
+    widget.setFlat(flat)
+    return widget
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, host, *, demo=False, conflict=False):
+        super().__init__()
+        self.demo = demo
+        self.conflict = conflict
+        self.connection = None
+        self.files = None
+        self.quick_commands = None
+        self.quick_available = demo
+        self._console_height = 220
+        self.setWindowTitle("Minecraft Server Client")
+        self.setMinimumSize(720, 440)
+        self.resize(1440, 860)
+        self.setStyleSheet(STYLE)
+        workspace, layout = panel("workspace", QVBoxLayout)
+        self.setCentralWidget(workspace)
+        layout.addWidget(self.make_header())
+        content, row = panel("content", QHBoxLayout)
+        row.addWidget(self.make_sidebar())
+        right, stack = panel("right", QVBoxLayout)
+        row.addWidget(right, 1)
+        stack.addWidget(self.make_console_header())
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(1)
+        self.console_body = self.make_console_body()
+        self.splitter.addWidget(self.console_body)
+        self.splitter.addWidget(self.make_editor())
+        self.splitter.setStretchFactor(1, 1)
+        stack.addWidget(self.splitter, 1)
+        layout.addWidget(content, 1)
+        layout.addWidget(self.make_status_bar())
+        if demo:
+            self.populate_demo()
+        else:
+            from .qt_connection import Connection
+            from .qt_files import FileWorkspace
+
+            self.files = FileWorkspace(self)
+            self.connection = Connection(self, host)
+        self.apply_width(self.width())
+
+    def make_header(self):
+        widget, row = panel("header", QHBoxLayout, (12, 0, 12, 0), 16)
+        widget.setFixedHeight(36)
+        row.addWidget(label("Minecraft Server Client", name="title"))
+        row.addStretch()
+        self.ssh_status = label("")
+        row.addWidget(self.ssh_status)
+        self.connection_button = button("Подключить")
+        row.addWidget(self.connection_button)
+        return widget
+
+    def make_sidebar(self):
+        self.sidebar, column = panel("sidebar", QVBoxLayout, (8, 4, 8, 0), 6)
+        top, row = panel("treeHeader", QHBoxLayout, (5, 0, 4, 0))
+        row.addWidget(label("Файлы сервера", name="treeTitle"), 1)
+        self.refresh_files = button("⟳", flat=True)
+        self.refresh_files.setToolTip("Обновить дерево файлов")
+        self.refresh_files.setAccessibleName("Обновить дерево файлов")
+        self.refresh_files.setEnabled(self.demo)
+        self.refresh_files.clicked.connect(self.refresh_tree)
+        row.addWidget(self.refresh_files)
+        column.addWidget(top)
+        self.filter = QLineEdit(placeholderText="Имя или путь…")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.setEnabled(self.demo)
+        self.filter.textChanged.connect(self.filter_tree)
+        query, row = panel("fileSearch", QHBoxLayout, spacing=4)
+        row.addWidget(self.filter, 1)
+        self.search_button = button("Найти")
+        self.search_button.setToolTip("Искать по всем папкам сервера")
+        self.search_button.clicked.connect(self.search_files)
+        self.filter.returnPressed.connect(self.search_files)
+        focus_search = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self)
+        focus_search.activated.connect(self.filter.setFocus)
+        row.addWidget(self.search_button)
+        column.addWidget(query)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setIndentation(16)
+        self.tree.setUniformRowHeights(True)
+        self.tree.itemActivated.connect(self.open_item)
+        self.tree.itemClicked.connect(self.open_item)
+        column.addWidget(self.tree, 1)
+        return self.sidebar
+
+    def make_console_header(self):
+        widget, row = panel("consoleHeader", QHBoxLayout, (14, 0, 12, 0))
+        widget.setFixedHeight(39)
+        row.addWidget(label("КОНСОЛЬ", name="consoleTitle"), 1)
+        self.quick_button = button("Быстрые команды", flat=True)
+        self.quick_button.clicked.connect(self.show_quick_commands)
+        row.addWidget(self.quick_button)
+        self.collapse_button = button("Свернуть ⌃", flat=True)
+        self.collapse_button.clicked.connect(self.toggle_console)
+        row.addWidget(self.collapse_button)
+        return widget
+
+    def make_console_body(self):
+        widget, column = panel("consoleBody", QVBoxLayout)
+        widget.setMinimumHeight(98)
+        self.output = QPlainTextEdit(readOnly=True)
+        self.output.setObjectName("log")
+        self.output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.output.setMaximumBlockCount(5000)
+        self.output.document().setDocumentMargin(13)
+        column.addWidget(self.output, 1)
+        form, row = panel("consoleForm", QHBoxLayout, (10, 5, 10, 6), 8)
+        row.addWidget(label("›", muted=True))
+        self.command = CommandLine(widget)
+        row.addWidget(self.command, 1)
+        self.send = button("Отправить", name="send")
+        row.addWidget(self.send)
+        column.addWidget(form)
+        return widget
+
+    def set_quick_available(self, available):
+        self.quick_available = available
+        if self.quick_commands is not None:
+            self.quick_commands.set_available(available)
+
+    def show_quick_commands(self):
+        if self.quick_commands is None:
+            run = self.demo_command if self.demo else lambda command: self.connection.run("command", command)
+            self.quick_commands = QuickCommands(self, run)
+        self.quick_commands.set_available(self.quick_available)
+        self.quick_commands.show()
+        self.quick_commands.raise_()
+        self.quick_commands.activateWindow()
+
+    def search_files(self):
+        query = self.filter.text().strip()
+        if not query:
+            self.filter.setFocus()
+            return
+        if self.demo:
+            self.show_search_results(query, sorted(path for path in FILES if query.casefold() in path.casefold()),
+                                     False)
+        else:
+            self.files.search(query)
+
+    def show_search_results(self, query, paths, incomplete):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Поиск файлов · {query}")
+        dialog.resize(510, 340)
+        layout = QVBoxLayout(dialog)
+        status = f"Найдено: {len(paths)}" if paths else "Файлы не найдены"
+        if incomplete:
+            status += " · Поиск охватил часть папок или достиг лимита"
+        layout.addWidget(label(status, muted=True))
+        results = QListWidget()
+        results.addItems(paths)
+        layout.addWidget(results, 1)
+        open_button = button("Открыть")
+        open_button.setEnabled(bool(paths))
+        open_button.clicked.connect(dialog.accept)
+        results.itemActivated.connect(dialog.accept)
+        layout.addWidget(open_button, alignment=Qt.AlignmentFlag.AlignRight)
+        if paths:
+            results.setCurrentRow(0)
+            results.setFocus()
+        if dialog.exec() == QDialog.DialogCode.Accepted and results.currentItem():
+            path = results.currentItem().text()
+            if self.demo:
+                self.open_file(path, FILES[path].rstrip("\n"))
+            else:
+                self.files.open_path(path)
+
+    def make_editor(self):
+        widget, column = panel("editorPanel", QVBoxLayout)
+        widget.setMinimumHeight(135)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.currentChanged.connect(self.update_editor_status)
+        column.addWidget(self.tabs, 1)
+        self.save = button("Сохранить")
+        self.save.setShortcut(QKeySequence(QKeySequence.StandardKey.Save))
+        self.save.setEnabled(False)
+        self.save.setToolTip("Демонстрационные файлы хранятся в памяти" if self.demo
+                             else "Сохранить на сервере (Ctrl+S)")
+        corner, row = panel("editorToolbar", QHBoxLayout, (8, 0, 10, 0))
+        row.addWidget(self.save)
+        self.tabs.setCornerWidget(corner)
+        return widget
+
+    def make_status_bar(self):
+        widget, row = panel("statusBar", QHBoxLayout, (12, 0, 12, 0), 13)
+        widget.setFixedHeight(30)
+        row.addWidget(label("mc-server", muted=True))
+        self.filename_status = label("", muted=True)
+        row.addWidget(self.filename_status)
+        row.addStretch()
+        self.position_status = label("", muted=True)
+        row.addWidget(self.position_status)
+        self.encoding_status = label("", muted=True)
+        row.addWidget(self.encoding_status)
+        self.transfer = label("")
+        self.transfer.setStyleSheet("color: #55e5ca" if self.demo else "color: #829ab7")
+        row.addWidget(self.transfer)
+        return widget
+
+    def toggle_console(self):
+        if self.console_body.isHidden():
+            self.console_body.show()
+            available = self.splitter.height() - self.splitter.handleWidth()
+            self.splitter.setSizes([self._console_height, max(0, available - self._console_height)])
+            self.collapse_button.setText("Свернуть ⌃")
+        else:
+            self._console_height = self.console_body.height()
+            self.console_body.hide()
+            self.collapse_button.setText("Развернуть ⌄")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.apply_width(event.size().width())
+        if event.oldSize().width() < 0:
+            self._console_height = 163 if event.size().width() < 1150 else 181
+            self.splitter.setSizes([self._console_height, self.height() - self._console_height - 105])
+
+    def apply_width(self, width):
+        self.sidebar.setFixedWidth(250 if width >= 1150 else 210 if width >= 900 else 185)
+        for index in range(self.tabs.count()):
+            self.tabs.widget(index).minimap.setVisible(width >= 1150)
+    def closeEvent(self, event):
+        if self.files is not None:
+            pages = [self.tabs.widget(i) for i in range(self.tabs.count())]
+            if any(self.files.saving_page(page) for page in pages):
+                event.ignore()
+                return
+            if any(page.editor.document().isModified() for page in pages):
+                answer = QMessageBox.question(self, "Закрыть приложение?",
+                                              "Есть несохранённые файлы. Закрыть приложение?",
+                                              defaultButton=QMessageBox.StandardButton.No)
+                if answer != QMessageBox.StandardButton.Yes:
+                    event.ignore()
+                    return
+            self.files.close()
+        if self.connection is not None:
+            self.connection.close()
+        super().closeEvent(event)
+
+    def refresh_tree(self):
+        if self.demo:
+            self.populate_tree()
+        else:
+            self.files.refresh_tree()
+
+    def populate_demo(self):
+        self.ssh_status.setText("●  SSH · Подключено (демо)")
+        self.ssh_status.setStyleSheet("color: #55e5ca")
+        self.connection_button.setText("Отключить")
+        self.connection_button.setEnabled(False)
+        self.transfer.setText("●  SFTP · Демо")
+        self.populate_tree()
+        for stamp, level, message in LOG:
+            self.write_log_parts(((f"{stamp}  ", "#829ab7"),
+                                  (f"{level:7}", "#55e5ca" if level == "SSH" else "#6ccaff"),
+                                  (message + "\n", "#a4b7cf")))
+        self.open_file("server.properties", FILES["server.properties"].rstrip("\n"))
+        self.open_file("config/paper-global.yml", FILES["config/paper-global.yml"].rstrip("\n"))
+        self.tabs.setCurrentIndex(0)
+        editor = self.tabs.widget(0).editor
+        if self.conflict:
+            cursor = QTextCursor(editor.document().findBlockByNumber(4))
+            cursor.select(QTextCursor.SelectionType.LineUnderCursor)
+            cursor.insertText("max-players=16")
+            editor.setTextCursor(cursor)
+        else:
+            editor.setTextCursor(QTextCursor(editor.document().findBlockByNumber(2)))
+        self.command.returnPressed.connect(self.demo_command)
+        self.send.clicked.connect(self.demo_command)
+
+    def populate_tree(self):
+        self.tree.clear()
+        root = QTreeWidgetItem(self.tree, ["mc-server"])
+        for path in FILES:
+            if "/" not in path:
+                self.add_file_item(root, path)
+        for folder in DIRECTORIES:
+            directory = QTreeWidgetItem(root, [folder])
+            if folder in ("plugins", "world"):
+                directory.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+            for path in FILES:
+                if path.startswith(folder + "/"):
+                    self.add_file_item(directory, path)
+            directory.setExpanded(folder in ("config", "logs"))
+        root.setExpanded(True)
+        self.tree.setCurrentItem(root.child(0))
+        self.filter_tree(self.filter.text())
+
+    def add_file_item(self, parent, path):
+        item = QTreeWidgetItem(parent, ["·   " + path.rsplit("/", 1)[-1]])
+        item.setData(0, Qt.ItemDataRole.UserRole, path)
+
+    def filter_tree(self, text):
+        root = self.tree.topLevelItem(0)
+        if root is None:
+            return
+
+        def match(item):
+            descendants = [match(item.child(index)) for index in range(item.childCount())]
+            visible = text.casefold() in item.text(0).casefold() or any(descendants)
+            item.setHidden(not visible)
+            if text and any(descendants):
+                item.setExpanded(True)
+            return visible
+
+        match(root)
+
+    def open_item(self, item, _column):
+        if self.demo:
+            path = item.data(0, Qt.ItemDataRole.UserRole)
+            if path:
+                self.open_file(path, FILES[path].rstrip("\n"))
+        else:
+            self.files.open(item)
+
+    def find_tab(self, path, host):
+        for index in range(self.tabs.count()):
+            page = self.tabs.widget(index)
+            if page.path == path and page.host == host:
+                return index
+        return -1
+
+    def open_file(self, path, text, *, host=None):
+        existing = self.find_tab(path, host)
+        if existing >= 0:
+            self.tabs.setCurrentIndex(existing)
+            return self.tabs.widget(existing)
+        page, column = panel("editorPage", QVBoxLayout)
+        page.path = path
+        page.host = host
+        page.conflict = None
+        page.resolve_button = None
+        column.addWidget(label("mc-server  ›  " + path.replace("/", "  ›  "), muted=True))
+        column.itemAt(0).widget().setContentsMargins(14, 0, 0, 0)
+        column.itemAt(0).widget().setFixedHeight(32)
+        if host is not None or (self.conflict and path == "server.properties"):
+            banner, row = panel("conflictBar", QHBoxLayout, (14, 0, 10, 0))
+            row.addWidget(label("Файл изменился на сервере. Твои правки остаются в редакторе.",
+                                name="conflict"), 1)
+            resolve = button("Решить конфликт", flat=True)
+            if host is None:
+                resolve.setEnabled(False)
+                resolve.setToolTip("Демонстрация предупреждения")
+            else:
+                resolve.clicked.connect(lambda: self.files.resolve(page))
+            row.addWidget(resolve)
+            column.addWidget(banner)
+            page.conflict_banner = banner
+            page.resolve_button = resolve
+            banner.setVisible(host is None)
+        body, row = panel("document", QHBoxLayout)
+        page.editor = Editor(text)
+        page.minimap = Minimap()
+        page.minimap.editor = page.editor
+        page.minimap.setVisible(self.width() >= 1150)
+        row.addWidget(page.editor, 1)
+        row.addWidget(page.minimap)
+        column.addWidget(body, 1)
+        page.editor.cursorPositionChanged.connect(self.update_editor_status)
+        page.editor.textChanged.connect(page.minimap.update)
+        page.editor.document().modificationChanged.connect(
+            lambda modified: self.update_tab_title(page, modified))
+        index = self.tabs.addTab(page, path.rsplit("/", 1)[-1])
+        if host:
+            self.tabs.setTabToolTip(index, f"{host} · {path}")
+        close = button("×", name="closeTab", flat=True)
+        close.setAccessibleName("Закрыть " + path)
+        close.clicked.connect(lambda: self.close_tab(self.tabs.indexOf(page)))
+        self.tabs.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, close)
+        self.tabs.setCurrentIndex(index)
+        return page
+
+    def update_tab_title(self, page, modified):
+        name = page.path.rsplit("/", 1)[-1]
+        self.tabs.setTabText(self.tabs.indexOf(page), name + ("  ●" if modified else ""))
+        if self.files:
+            self.files.update_controls()
+
+    def close_tab(self, index):
+        page = self.tabs.widget(index)
+        if page is None or (self.files and self.files.saving_page(page)):
+            return
+        if page.editor.document().isModified():
+            answer = QMessageBox.question(self, "Закрыть файл?", "Закрыть вкладку без сохранения?",
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                          QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.tabs.removeTab(index)
+        page.deleteLater()
+
+    def update_editor_status(self, _index=None):
+        page = self.tabs.currentWidget()
+        self.filename_status.setText(page.path.rsplit("/", 1)[-1] if page else "")
+        self.filename_status.setToolTip(page.host if page and page.host else "")
+        text_file = getattr(page, "text_file", None)
+        encoding = "UTF-8 BOM" if text_file and text_file.bom else "UTF-8"
+        newline = "CRLF" if text_file and text_file.newline == "\r\n" else "LF"
+        self.encoding_status.setText(f"{encoding}    {newline}" if page else "")
+        if page:
+            cursor = page.editor.textCursor()
+            self.position_status.setText(f"Стр {cursor.blockNumber() + 1}, стлб {cursor.positionInBlock() + 1}")
+        else:
+            self.position_status.clear()
+        if self.files:
+            self.files.update_controls()
+
+    def append_server_log(self, text, prefix):
+        segments, pending, correction = split_log(text, prefix)
+        parts = ((segment, "#a4b7cf" if level == "neutral" else LOG_COLORS[level])
+                 for segment, level in segments)
+        self.write_log_parts(parts, correction)
+        return pending
+
+    def write_log_parts(self, parts, correction=None):
+        bar = self.output.verticalScrollBar()
+        follow = bar.value() >= bar.maximum()
+        cursor = QTextCursor(self.output.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.beginEditBlock()
+        if correction is not None:
+            cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor)
+            fmt = QTextCharFormat()
+            fmt.setForeground(QColor(LOG_COLORS[correction]))
+            cursor.mergeCharFormat(fmt)
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+        for text, color in parts:
+            fmt = QTextCharFormat()
+            fmt.setForeground(QColor(color))
+            cursor.insertText(text, fmt)
+        excess = self.output.document().characterCount() - 1_000_000
+        if excess > 0:
+            cursor.setPosition(0)
+            cursor.setPosition(excess, QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
+        cursor.endEditBlock()
+        if follow:
+            bar.setValue(bar.maximum())
+
+    def demo_command(self, saved_command=None):
+        # QPushButton.clicked passes a boolean while Return passes no argument.
+        from_input = not isinstance(saved_command, str)
+        command = self.command.text().strip().removeprefix("/") if from_input else saved_command
+        if not command:
+            return
+        self.write_log_parts(((f"ДЕМО    > {command}\n", "#6ccaff"),))
+        if command == "list":
+            self.write_log_parts(((LOG[-1][-1] + "\n", "#a4b7cf"),))
+        self.command.remember(command)
+        if from_input:
+            self.command.clear()
