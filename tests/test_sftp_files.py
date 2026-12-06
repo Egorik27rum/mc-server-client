@@ -1,5 +1,7 @@
 import io
 import stat
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from contextlib import contextmanager
 from types import SimpleNamespace
 import unittest
@@ -23,7 +25,7 @@ class ServerFilesTest(unittest.TestCase):
         self.files = ServerFiles(object())
 
         @contextmanager
-        def local_sftp(_session):
+        def local_sftp(_session, **options):
             yield self.client
 
         replacement = patch("mc_client.sftp_files.open_sftp", local_sftp)
@@ -45,6 +47,27 @@ class ServerFilesTest(unittest.TestCase):
         self.assertEqual(saved, Snapshot(b"x=1\n", self.mode))
         self.assertEqual(self.client.contents, {self.target: b"x=1\n"})
         self.assertEqual(self.client.modes[self.target], self.mode)
+
+    def test_duplicate_refuses_to_replace_destination_and_cleans_staging(self):
+        target = "/home/mc-server/copy.txt"
+        self.files.duplicate("server.properties", "copy.txt")
+        self.assertEqual(self.client.contents[target], self.original)
+        self.client.contents[target] = b"keep me"
+        with self.assertRaises(FileExistsError):
+            self.files.duplicate("server.properties", "copy.txt")
+        self.assertEqual(self.client.contents, {self.target: self.original, target: b"keep me"})
+
+    def test_download_and_delete_keeps_remote_if_installing_local_copy_fails(self):
+        with TemporaryDirectory() as folder:
+            target = Path(folder) / "copy.txt"
+            with patch("mc_client.sftp_files.os.replace", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    self.files.download_and_delete("server.properties", target)
+            self.assertEqual(self.client.contents[self.target], self.original)
+            self.assertEqual(list(Path(folder).iterdir()), [])
+            self.files.download_and_delete("server.properties", target)
+            self.assertEqual(target.read_bytes(), self.original)
+            self.assertNotIn(self.target, self.client.contents)
 
     def test_utf8_bom_crlf_and_final_newline_round_trip(self):
         data = "\ufeffmotd=Привет\r\n\r\n".encode()
@@ -72,7 +95,8 @@ class MemorySftp:
             return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700)
         if path not in self.contents:
             raise FileNotFoundError(path)
-        return SimpleNamespace(st_mode=self.modes[path], st_size=len(self.contents[path]))
+        return SimpleNamespace(st_mode=self.modes[path], st_size=len(self.contents[path]),
+                               st_mtime=1, st_uid=2, st_gid=3)
 
     @contextmanager
     def open(self, path, mode):
@@ -89,6 +113,11 @@ class MemorySftp:
 
     def chmod(self, path, permissions):
         self.modes[path] = stat.S_IFREG | permissions
+
+    def rename(self, source, target):
+        if target in self.contents:
+            raise FileExistsError(target)
+        self.posix_rename(source, target)
 
     def posix_rename(self, source, target):
         self.contents[target] = self.contents.pop(source)
