@@ -3,7 +3,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+    QApplication, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
     QSizeGrip, QSplitter, QStackedLayout, QTabBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -13,6 +13,7 @@ from .qt_demo import DIRECTORIES, FILES, LOG
 from .qt_editor import Editor, EditorTabs, Minimap
 from .qt_glow import WorkspaceGlow
 from .qt_quick_commands import QuickCommands
+from .qt_search import TextSearch
 from .qt_style import STYLE
 
 
@@ -87,6 +88,8 @@ class MainWindow(QMainWindow):
         right, stack = panel("right", QVBoxLayout)
         row.addWidget(right, 1)
         stack.addWidget(self.make_console_header())
+        self.text_search = TextSearch(self)
+        stack.addWidget(self.text_search)
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(1)
@@ -105,7 +108,61 @@ class MainWindow(QMainWindow):
 
             self.files = FileWorkspace(self)
             self.connection = Connection(self, host)
+        self.install_shortcuts()
         self.apply_width(self.width())
+
+    def install_shortcuts(self):
+        self.text_search.bind(self, self.find_text)
+        for shortcut, action in (
+            ("Ctrl+P", self.focus_file_search),
+            ("Ctrl+O", self.focus_file_search),
+            ("Ctrl+G", self.go_to_line),
+            ("Ctrl+H", self.replace_text),
+            ("Ctrl+Shift+F", self.focus_file_search),
+            ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
+            ("Ctrl+Tab", lambda: self.cycle_tab(1)),
+            ("Ctrl+Shift+Tab", lambda: self.cycle_tab(-1)),
+            ("F5", self.refresh_tree),
+        ):
+            QShortcut(QKeySequence(shortcut), self).activated.connect(action)
+
+    def focus_file_search(self):
+        self.filter.setFocus()
+        self.filter.selectAll()
+
+    def find_text(self):
+        focus = QApplication.focusWidget()
+        if self.text_search.isVisible() and self.text_search.isAncestorOf(focus):
+            self.text_search.start(self.text_search.target)
+        elif focus is self.filter or focus is self.tree or self.tree.isAncestorOf(focus):
+            self.focus_file_search()
+        elif self.console_body.isVisible() and self.console_body.isAncestorOf(focus):
+            self.text_search.start(self.output)
+        elif page := self.tabs.currentWidget():
+            self.text_search.start(page.editor)
+        else:
+            self.focus_file_search()
+
+    def go_to_line(self):
+        if page := self.tabs.currentWidget():
+            editor = page.editor
+            current = editor.textCursor().blockNumber() + 1
+            line, accepted = QInputDialog.getInt(self, "Перейти к строке", "Номер строки",
+                                                  current, 1, editor.document().blockCount())
+            if accepted:
+                editor.setTextCursor(QTextCursor(editor.document().findBlockByNumber(line - 1)))
+                editor.ensureCursorVisible()
+                editor.setFocus()
+
+    def replace_text(self):
+        if page := self.tabs.currentWidget():
+            if not page.editor.isReadOnly():
+                self.text_search.start(page.editor, replace=True)
+
+    def cycle_tab(self, step):
+        if self.tabs.count():
+            self.tabs.setCurrentIndex((self.tabs.currentIndex() + step) % self.tabs.count())
+            self.tabs.currentWidget().editor.setFocus()
 
     def make_header(self):
         widget = WindowHeader()
@@ -171,8 +228,6 @@ class MainWindow(QMainWindow):
         self.search_button.setToolTip("Искать по всем папкам сервера")
         self.search_button.clicked.connect(self.search_files)
         self.filter.returnPressed.connect(self.search_files)
-        focus_search = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self)
-        focus_search.activated.connect(self.filter.setFocus)
         row.addWidget(self.search_button)
         column.addWidget(query)
         self.tree = QTreeWidget()
@@ -283,6 +338,8 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(True)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.currentChanged.connect(self.update_editor_status)
+        self.tabs.currentChanged.connect(lambda: self.text_search.dismiss(focus=False)
+                                         if self.text_search.target is not self.output else None)
         column.addWidget(self.tabs, 1)
         self.save = button("Сохранить")
         self.save.setShortcut(QKeySequence(QKeySequence.StandardKey.Save))
@@ -490,6 +547,7 @@ class MainWindow(QMainWindow):
         close.clicked.connect(lambda: self.close_tab(self.tabs.indexOf(page)))
         self.tabs.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, close)
         self.tabs.setCurrentIndex(index)
+        page.editor.setFocus()
         return page
 
     def update_tab_title(self, page, modified):

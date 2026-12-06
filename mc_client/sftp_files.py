@@ -14,6 +14,7 @@ from uuid import uuid4
 from paramiko import SFTPClient, SSHException
 from paramiko.sftp import SFTPError
 
+from .file_preview import FilePreview, MAX_BYTES, copy_limited
 from .ssh import ssh_options
 
 
@@ -82,7 +83,7 @@ class ProcessChannel:
 
 
 @contextmanager
-def open_sftp(session):
+def open_sftp(session, *, timeout_seconds=REQUEST_TIMEOUT):
     args = ssh_options(session.host) + ["-s", session.host, "sftp"]
     with TemporaryFile() as errors:
         with session.open_process(args, stdin=subprocess.PIPE, stderr=errors) as child:
@@ -94,7 +95,7 @@ def open_sftp(session):
                 with suppress(ProcessLookupError):
                     child.kill()
 
-            timeout = Timer(REQUEST_TIMEOUT, cancel)
+            timeout = Timer(timeout_seconds, cancel)
             timeout.daemon = True
             timeout.start()
             channel = ProcessChannel(child)
@@ -180,6 +181,34 @@ class ServerFiles:
             if snapshot is None:
                 raise ValueError("Файл удалён с сервера.")
             return snapshot, TextFile.from_snapshot(snapshot)
+
+    def read_previewable(self, path, *, archive=False):
+        preview = None
+        try:
+            with open_sftp(self.session, timeout_seconds=1200) as sftp:
+                remote = self.remote_path(sftp, path)
+                attrs = sftp.lstat(remote)
+                if not stat.S_ISREG(attrs.st_mode or 0):
+                    raise ValueError("Можно открыть только обычный файл сервера.")
+                if attrs.st_size is not None and attrs.st_size > MAX_BYTES:
+                    raise ValueError("Размер файла превышает 1 ГиБ.")
+                with sftp.open(remote, "rb") as source:
+                    initial = b""
+                    if not archive and (attrs.st_size is None or attrs.st_size <= MAX_FILE_SIZE):
+                        initial = source.read(MAX_FILE_SIZE + 1)
+                        if len(initial) <= MAX_FILE_SIZE:
+                            snapshot = Snapshot(initial, attrs.st_mode)
+                            return snapshot, TextFile.from_snapshot(snapshot)
+                    preview = FilePreview()
+                    with preview.download.open("xb") as target:
+                        copy_limited(source, target, MAX_BYTES, initial)
+            if archive:
+                preview.unpack(path)
+            return preview
+        except BaseException:
+            if preview is not None:
+                preview.close()
+            raise
 
     def save(self, path, expected, data):
         if len(data) > MAX_FILE_SIZE:

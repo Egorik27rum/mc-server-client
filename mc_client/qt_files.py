@@ -8,6 +8,8 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout,
 )
 
+from .file_preview import FilePreview, is_archive
+from .qt_preview import PreviewDialog
 from .sftp_files import ServerFiles, TextFile, VersionConflict
 
 
@@ -23,6 +25,7 @@ class FileWorkspace(QObject):
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sftp")
         self.files = None
         self.job = None
+        self.archive_prompt = None
         self.root_loaded = False
         self.timer = QTimer(self, interval=75)
         self.timer.timeout.connect(self.finish_job)
@@ -108,8 +111,47 @@ class FileWorkspace(QObject):
         if existing >= 0:
             self.window.tabs.setCurrentIndex(existing)
             return
-        self.submit("Чтение файла…", self.files.read, path,
-                    completed=lambda result: self.open_tab(path, host, *result))
+        if is_archive(path):
+            if self.archive_prompt is not None:
+                return
+            files = self.files
+            prompt = QMessageBox(QMessageBox.Icon.Question, "Открыть архив?",
+                                 "Загрузить архив во временную папку и распаковать для просмотра?",
+                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                 self.window)
+            prompt.setInformativeText(path)
+            prompt.setTextFormat(Qt.TextFormat.PlainText)
+            prompt.setDefaultButton(QMessageBox.StandardButton.No)
+            self.archive_prompt = prompt
+            accepted = prompt.exec() == QMessageBox.StandardButton.Yes
+            self.archive_prompt = None
+            prompt.deleteLater()
+            if accepted and self.files is files and self.job is None:
+                self.load_file(path, host, archive=True)
+        else:
+            self.load_file(path, host)
+
+    def load_file(self, path, host, *, archive=False):
+        read = self.files.read_previewable
+        self.submit("Загрузка и распаковка архива…" if archive else "Чтение файла…",
+                    lambda: read(path, archive=archive),
+                    completed=lambda result: self.show_file(path, host, result, archive),
+                    failed=lambda: QMessageBox.warning(self.window, "Открытие файла",
+                                                       self.window.transfer.toolTip()))
+
+    def show_file(self, path, host, result, archive):
+        if not isinstance(result, FilePreview):
+            self.open_tab(path, host, *result)
+            return
+        try:
+            dialog = PreviewDialog(self.window, path, result, archive=archive)
+            try:
+                dialog.exec()
+            finally:
+                dialog.close_stream()
+                dialog.deleteLater()
+        finally:
+            result.close()
 
     def open_tab(self, path, host, snapshot, text_file):
         page = self.window.open_file(path, text_file.text, host=host)
