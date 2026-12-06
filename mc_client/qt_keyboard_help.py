@@ -1,6 +1,7 @@
 """Keyboard reference for the Qt workspace."""
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 
@@ -34,8 +35,11 @@ def show_keyboard_help(window):
     dialog.resize(705, 570)
     layout = QVBoxLayout(dialog)
     table = QTableWidget(len(SHORTCUTS), 2)
+    table.setObjectName("shortcutTable")
     table.setHorizontalHeaderLabels(("Клавиши", "Действие"))
     table.verticalHeader().hide()
+    table.verticalHeader().setMinimumSectionSize(24)
+    table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     table.horizontalHeader().setStretchLastSection(True)
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
@@ -44,8 +48,10 @@ def show_keyboard_help(window):
         for column, value in enumerate(values):
             item = QTableWidgetItem(value)
             item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            if column == 0:
+                item.setForeground(QColor("#55e5ca"))
             table.setItem(row, column, item)
-    table.resizeColumnToContents(0)
+    table.setColumnWidth(0, 234)
     table.resizeRowsToContents()
     layout.addWidget(table)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

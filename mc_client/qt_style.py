@@ -18,6 +18,11 @@ QWidget#conflictBar { background: #182437; }
 QWidget#statusBar QLabel { font-size: 11px; }
 QPlainTextEdit, QTextEdit { border: 0; selection-background-color: #294361; font: 14px "Consolas"; }
 QDialog QPlainTextEdit { background: #101827; border: 1px solid #202e42; color: #e5edf7; }
+QTableWidget#shortcutTable { background: #101827; border: 1px solid #202e42; gridline-color: #202e42; }
+QTableWidget#shortcutTable QHeaderView::section {
+    background: #182437; color: #e5edf7; border: 0;
+    border-bottom: 1px solid #202e42; padding: 5px 8px; font-weight: 600;
+}
 QDialog QListWidget, QDialog QScrollArea, QDialog QScrollArea QWidget {
     background: #101827; border: 0;
 }
