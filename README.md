@@ -2,6 +2,12 @@
 
 Windows-клиент для администрирования Minecraft в Termux. Интерфейс показывает состояние tmux-сессии, передаёт команды и транслирует журнал по OpenSSH.
 
+## Установка в Windows
+
+Скачайте `MinecraftServerClient-Setup-x64.exe` со страницы [Releases](https://github.com/Egorik27rum/mc-server-client/releases/latest) и запустите установщик. Поддерживаются 64-разрядные Windows 10 и 11 на x64. Установка доступна для текущего пользователя без прав администратора. Установщик включает Qt-клиент, Python и OpenSSH и добавляет ярлык в меню «Пуск».
+
+Для знакомства с интерфейсом откройте «Minecraft Server Client (Demo)» в меню «Пуск». Для подключения к серверу настройте алиас, ключ и доверие к ключу хоста по разделу «Подготовка Termux». На ПК без системного OpenSSH используйте `ssh.exe` и `ssh-keygen.exe` из папки `openssh` в каталоге установки (по умолчанию `%LOCALAPPDATA%\Programs\Minecraft Server Client`).
+
 ## Запуск Qt-версии в Windows
 
 Для сборки и запуска из исходников используйте Python 3.10+ и системный OpenSSH.

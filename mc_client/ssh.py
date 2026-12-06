@@ -3,8 +3,10 @@
 from contextlib import contextmanager
 from io import TextIOWrapper
 import os
+from pathlib import Path
 import re
 import subprocess
+import sys
 from threading import Event, Lock
 
 
@@ -28,8 +30,13 @@ def ssh_args(host, action):
 
 def ssh_options(host):
     validate_host(host)
+    executable = "ssh"
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        bundled_ssh = Path(sys.executable).parent / "openssh" / "ssh.exe"
+        if bundled_ssh.is_file():
+            executable = str(bundled_ssh)
     return [
-        "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        executable, "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10",
         "-o", "ServerAliveCountMax=2",
     ]

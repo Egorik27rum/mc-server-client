@@ -1,0 +1,106 @@
+name: Windows installer
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build Qt client
+        shell: pwsh
+        run: ./build-qt.ps1 -OneDirectory
+      - name: Bundle OpenSSH
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'openssh.zip'
+          $url = 'https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/OpenSSH-Win64.zip'
+          Invoke-WebRequest $url -OutFile $archive
+          $expected = 'b67ff8becd203502190ec42ac7787c24c2cd3325ed7700485fe7a1c83d2a7957'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'OpenSSH archive checksum mismatch'
+          }
+          Expand-Archive $archive (Join-Path $env:RUNNER_TEMP 'openssh')
+          $source = Join-Path $env:RUNNER_TEMP 'openssh/OpenSSH-Win64'
+          $target = New-Item -ItemType Directory 'dist/MinecraftServerClientQt/openssh'
+          foreach ($file in @('ssh.exe', 'ssh-keygen.exe', 'ssh-sk-helper.exe',
+                              'ssh-pkcs11-helper.exe', 'libcrypto.dll', 'LICENSE.txt', 'NOTICE.txt')) {
+            Copy-Item (Join-Path $source $file) $target.FullName
+          }
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $env:GITHUB_REF_NAME.TrimStart('v')
+          } else {
+            '0.0.0'
+          }
+          & $iscc "/DAppVersion=$version" installer/setup.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+      - name: Verify installation and launch
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP 'Installed Minecraft Server Client'
+          $setup = Start-Process ./dist/MinecraftServerClient-Setup-x64.exe `
+            -ArgumentList @(('/DIR="{0}"' -f $installDir), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Setup exited with $($setup.ExitCode)" }
+
+          & (Join-Path $installDir 'openssh/ssh.exe') -V
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled OpenSSH failed to run' }
+
+          $demo = Start-Process (Join-Path $installDir 'MinecraftServerClientQt.exe') `
+            -ArgumentList '--demo' -PassThru
+          try {
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              $demo.Refresh()
+              if ($demo.HasExited) { throw "Demo exited early with $($demo.ExitCode)" }
+              if ($demo.MainWindowHandle -ne [IntPtr]::Zero) { break }
+              Start-Sleep -Seconds 1
+            }
+            if ($demo.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Demo window did not appear' }
+          } finally {
+            if (!$demo.HasExited) { Stop-Process -Id $demo.Id }
+          }
+          $uninstall = Start-Process (Join-Path $installDir 'unins000.exe') `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstall exited with $($uninstall.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup-x64
+          path: dist/MinecraftServerClient-Setup-x64.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: setup
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-setup-x64
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" MinecraftServerClient-Setup-x64.exe \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Minecraft Server Client $GITHUB_REF_NAME" \
+            --notes "Установщик Qt-клиента для Windows 10/11 x64. Включает Python, Qt и OpenSSH. Для подключения нужен настроенный SSH-доступ к серверу Termux."
