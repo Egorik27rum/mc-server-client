@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer
-from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox, QPushButton
+from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from .catalog import load_catalog
 from .console import Console
@@ -41,18 +41,8 @@ class Connection(QObject):
         window.send.clicked.connect(self.send_command)
         window.command.returnPressed.connect(self.send_command)
 
-        tools = QPushButton("⋯")
-        tools.setFlat(True)
-        tools.setAccessibleName("Управление сервером")
-        window.collapse_button.parentWidget().layout().insertWidget(1, tools)
-        menu = QMenu(tools)
-        self.actions = {}
-        for action, title in (("start", "Запустить"), ("stop", "Остановить"),
-                              ("restart", "Перезапустить"), ("players", "Игроки")):
-            item = menu.addAction(title)
-            item.triggered.connect(lambda checked=False, name=action: self.run(name))
-            self.actions[action] = item
-        tools.setMenu(menu)
+        for action, control in window.server_buttons.items():
+            control.clicked.connect(lambda checked=False, name=action: self.run(name))
         self.timer = QTimer(self, interval=100)
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
@@ -133,7 +123,7 @@ class Connection(QObject):
         window.send.setEnabled(running)
         window.set_quick_available(running)
         window.command.setEnabled(self.session is not None)
-        for action, item in self.actions.items():
+        for action, item in window.server_buttons.items():
             item.setEnabled(self.operation is None and
                             (self.server_state == "stopped" if action == "start" else running))
 
@@ -209,7 +199,10 @@ class Connection(QObject):
                 if state in STATES:
                     if state != self.server_state:
                         self.notice(STATES[state])
+                        self.next_catalog = 0
                     self.server_state = state
+                    if self.window.command.text().strip():
+                        self.request_catalog()
                     self.last_error = ""
                 else:
                     self.server_state = ""

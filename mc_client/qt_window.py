@@ -4,13 +4,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
-    QSplitter, QTabBar, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QSizeGrip, QSplitter, QStackedLayout, QTabBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .log_styles import LOG_COLORS, split_log
 from .qt_command import CommandLine
 from .qt_demo import DIRECTORIES, FILES, LOG
-from .qt_editor import Editor, Minimap
+from .qt_editor import Editor, EditorTabs, Minimap
+from .qt_glow import WorkspaceGlow
 from .qt_quick_commands import QuickCommands
 from .qt_style import STYLE
 
@@ -39,6 +40,23 @@ def button(text, *, name="", flat=False):
     return widget
 
 
+class WindowHeader(QWidget):
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self.window().windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.window().toggle_maximized()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, host, *, demo=False, conflict=False):
         super().__init__()
@@ -50,11 +68,19 @@ class MainWindow(QMainWindow):
         self.quick_available = demo
         self._console_height = 220
         self.setWindowTitle("Minecraft Server Client")
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setMinimumSize(720, 440)
         self.resize(1440, 860)
         self.setStyleSheet(STYLE)
         workspace, layout = panel("workspace", QVBoxLayout)
-        self.setCentralWidget(workspace)
+        layers = QWidget()
+        overlay = QStackedLayout(layers)
+        overlay.setStackingMode(QStackedLayout.StackingMode.StackAll)
+        overlay.addWidget(workspace)
+        glow = WorkspaceGlow(layers)
+        overlay.addWidget(glow)
+        overlay.setCurrentWidget(glow)
+        self.setCentralWidget(layers)
         layout.addWidget(self.make_header())
         content, row = panel("content", QHBoxLayout)
         row.addWidget(self.make_sidebar())
@@ -82,7 +108,11 @@ class MainWindow(QMainWindow):
         self.apply_width(self.width())
 
     def make_header(self):
-        widget, row = panel("header", QHBoxLayout, (12, 0, 12, 0), 16)
+        widget = WindowHeader()
+        widget.setObjectName("header")
+        row = QHBoxLayout(widget)
+        row.setContentsMargins(12, 0, 8, 0)
+        row.setSpacing(8)
         widget.setFixedHeight(36)
         row.addWidget(label("Minecraft Server Client", name="title"))
         row.addStretch()
@@ -90,7 +120,35 @@ class MainWindow(QMainWindow):
         row.addWidget(self.ssh_status)
         self.connection_button = button("Подключить")
         row.addWidget(self.connection_button)
+        for symbol, title, action in (
+            ("−", "Свернуть окно", self.showMinimized),
+            ("□", "Развернуть окно", self.toggle_maximized),
+            ("×", "Закрыть окно", self.close),
+        ):
+            control = button(symbol, name="windowControl", flat=True)
+            control.setFixedSize(28, 28)
+            control.setAccessibleName(title)
+            control.setToolTip(title)
+            control.clicked.connect(action)
+            row.addWidget(control)
+            if symbol == "□":
+                self.maximize_button = control
         return widget
+
+    def toggle_maximized(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == event.Type.WindowStateChange and hasattr(self, "maximize_button"):
+            maximized = self.isMaximized()
+            title = "Восстановить размер" if maximized else "Развернуть окно"
+            self.maximize_button.setText("❐" if maximized else "□")
+            self.maximize_button.setAccessibleName(title)
+            self.maximize_button.setToolTip(title)
 
     def make_sidebar(self):
         self.sidebar, column = panel("sidebar", QVBoxLayout, (8, 4, 8, 0), 6)
@@ -129,7 +187,17 @@ class MainWindow(QMainWindow):
     def make_console_header(self):
         widget, row = panel("consoleHeader", QHBoxLayout, (14, 0, 12, 0))
         widget.setFixedHeight(39)
-        row.addWidget(label("КОНСОЛЬ", name="consoleTitle"), 1)
+        self.console_title = label("КОНСОЛЬ", name="consoleTitle")
+        row.addWidget(self.console_title)
+        row.addStretch(1)
+        self.server_buttons = {}
+        for action, title in (
+            ("stop", "Остановить"), ("start", "Запустить"),
+            ("restart", "Перезапустить"), ("players", "Игроки"),
+        ):
+            control = button(title, flat=True)
+            self.server_buttons[action] = control
+            row.addWidget(control)
         self.quick_button = button("Быстрые команды", flat=True)
         self.quick_button.clicked.connect(self.show_quick_commands)
         row.addWidget(self.quick_button)
@@ -211,7 +279,7 @@ class MainWindow(QMainWindow):
     def make_editor(self):
         widget, column = panel("editorPanel", QVBoxLayout)
         widget.setMinimumHeight(135)
-        self.tabs = QTabWidget()
+        self.tabs = EditorTabs()
         self.tabs.setDocumentMode(True)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.currentChanged.connect(self.update_editor_status)
@@ -240,6 +308,7 @@ class MainWindow(QMainWindow):
         self.transfer = label("")
         self.transfer.setStyleSheet("color: #55e5ca" if self.demo else "color: #829ab7")
         row.addWidget(self.transfer)
+        row.addWidget(QSizeGrip(widget))
         return widget
 
     def toggle_console(self):
@@ -262,8 +331,12 @@ class MainWindow(QMainWindow):
 
     def apply_width(self, width):
         self.sidebar.setFixedWidth(250 if width >= 1150 else 210 if width >= 900 else 185)
+        self.console_title.setVisible(width >= 850)
+        self.quick_button.setText("Быстрые команды" if width >= 850 else "Команды")
+        self.quick_button.setAccessibleName("Быстрые команды")
         for index in range(self.tabs.count()):
             self.tabs.widget(index).minimap.setVisible(width >= 1150)
+
     def closeEvent(self, event):
         if self.files is not None:
             pages = [self.tabs.widget(i) for i in range(self.tabs.count())]
@@ -312,6 +385,10 @@ class MainWindow(QMainWindow):
             editor.setTextCursor(QTextCursor(editor.document().findBlockByNumber(2)))
         self.command.returnPressed.connect(self.demo_command)
         self.send.clicked.connect(self.demo_command)
+        self.server_buttons["start"].setEnabled(False)
+        self.server_buttons["stop"].setEnabled(False)
+        self.server_buttons["restart"].setEnabled(False)
+        self.server_buttons["players"].clicked.connect(lambda: self.demo_command("list"))
 
     def populate_tree(self):
         self.tree.clear()

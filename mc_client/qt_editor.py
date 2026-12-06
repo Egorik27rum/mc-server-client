@@ -1,8 +1,36 @@
 """Text editor widgets for the server workspace."""
 
-from PySide6.QtCore import QRect, Qt
+from random import Random
+
+from PySide6.QtCore import QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QPainter, QSyntaxHighlighter, QTextBlockFormat, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QTextEdit, QWidget
+from PySide6.QtWidgets import QTabWidget, QTextEdit, QWidget
+
+
+def paint_background_dots(widget, dirty, top=0):
+    area = dirty.intersected(widget.rect().adjusted(0, top, 0, 0))
+    if area.isEmpty():
+        return
+
+    painter = QPainter(widget)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setClipRect(area)
+    painter.setPen(Qt.PenStyle.NoPen)
+    # Anchor the pattern to the viewport so it stays still during scrolling.
+    for y in range(area.top() // 40 * 40, area.bottom() + 1, 40):
+        row = Random(y)
+        for x in range(0, area.right() + 1, 52):
+            center = QPointF(x + row.randint(6, 45), y + row.randint(6, 33))
+            radius = row.choice((.7, .9, 1.15))
+            painter.setBrush(QColor(144, 182, 218, row.randint(24, 47)))
+            painter.drawEllipse(center, radius, radius)
+
+
+class EditorTabs(QTabWidget):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.count():
+            paint_background_dots(self, event.rect(), top=40)
 
 
 class Syntax(QSyntaxHighlighter):
@@ -63,6 +91,7 @@ class Editor(QTextEdit):
         self.load_text(contents)
         self.verticalScrollBar().valueChanged.connect(self.gutter.update)
         self.textChanged.connect(self.gutter.update)
+        self.textChanged.connect(self.viewport().update)
         self.cursorPositionChanged.connect(self.highlight_line)
         self.highlight_line()
 
@@ -84,6 +113,17 @@ class Editor(QTextEdit):
         rect = self.contentsRect()
         self.gutter.setGeometry(rect.x(), rect.y(), 46, rect.height())
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        end = QTextCursor(self.document())
+        end.movePosition(QTextCursor.MoveOperation.End)
+        top = max(0, self.cursorRect(end).bottom() + self.LINE_HEIGHT)
+        paint_background_dots(self.viewport(), event.rect(), top)
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        self.viewport().update()
+
     def highlight_line(self):
         line = QTextEdit.ExtraSelection()
         line.cursor = self.textCursor()
@@ -102,7 +142,7 @@ class Minimap(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#101827"))
+        painter.fillRect(self.rect(), QColor("#121d30"))
         if self.editor is None:
             return
         block = self.editor.document().firstBlock()
