@@ -68,4 +68,22 @@ QScrollBar::handle:vertical:pressed { background: #619781; }
 QScrollBar::handle:vertical:disabled { background: #253e38; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal {
+    background: #0c1521;
+    border: 0;
+    margin: 0;
+    height: 9px;
+}
+QScrollBar::handle:horizontal {
+    background: #386454;
+    border-radius: 3px;
+    margin: 2px 1px;
+    min-width: 28px;
+}
+QScrollBar::handle:horizontal:hover { background: #508570; }
+QScrollBar::handle:horizontal:pressed { background: #619781; }
+QScrollBar::handle:horizontal:disabled { background: #253e38; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+QAbstractScrollArea::corner { background: #0c1521; }
 """
