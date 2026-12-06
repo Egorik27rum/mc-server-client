@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from pathlib import Path
 
 from mc_client.settings import load_host
 
@@ -14,10 +15,17 @@ def main():
     preview.add_argument("--demo-conflict", action="store_true", help="preview a file conflict")
     args = parser.parse_args()
 
+    if sys.platform == "win32":
+        from ctypes import windll
+
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID("Egorik27rum.MinecraftServerClient")
+
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     from mc_client.qt_window import MainWindow
 
     app = QApplication(sys.argv[:1])
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / "mc_client" / "assets" / "app.ico")))
     window = MainWindow(args.host or load_host(), demo=args.demo or args.demo_conflict,
                         conflict=args.demo_conflict)
     window.show()

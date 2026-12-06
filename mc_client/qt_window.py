@@ -4,7 +4,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QContextMenuEvent, QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
-    QSizeGrip, QSplitter, QStackedLayout, QTabBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QSizePolicy, QSizeGrip, QSplitter, QStackedLayout, QTabBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .log_styles import LOG_COLORS, split_log
@@ -324,6 +324,8 @@ class MainWindow(QMainWindow):
         self.collapse_button = button("Свернуть ⌃", flat=True)
         self.collapse_button.clicked.connect(self.toggle_console)
         row.addWidget(self.collapse_button)
+        for control in (*self.server_buttons.values(), self.keyboard_help, self.quick_button, self.collapse_button):
+            control.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         return widget
 
     def make_console_body(self):
