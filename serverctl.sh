@@ -76,21 +76,43 @@ follow_logs() (
 )
 
 catalog() {
-    local log=logs/latest.log file_id size current_id
-    local -a pipeline_status
+    local log=logs/latest.log file_id size current_id line stream reader
+    local page=1 next total=0 complete=0 bytes=0
+    local header='NeoEssentials Help \(Page ([0-9]{1,3})/([0-9]{1,3})\)'
+    local footer='Use /help ([0-9]{1,3}) for the next page, or /help <command> for details\.$'
     running || fail 'Managed server is stopped'
     read -r file_id size < <(stat -Lc '%d:%i %s' -- "$log" 2>/dev/null) ||
         fail 'Minecraft log is not ready'
     send help
-    # Read only output written since the request, allowing the server thread
-    # to reply asynchronously. The UI treats this bounded snapshot as partial.
-    timeout 4s tail -c "+$((size + 1))" -f -s 0.2 -- "$log" | head -c 262144 || {
-        pipeline_status=("${PIPESTATUS[@]}")
-        case "${pipeline_status[0]}:${pipeline_status[1]}" in
-            124:0|141:0) ;;
-            *) fail 'Could not read Minecraft help from the log' ;;
-        esac
-    }
+    # Follow the same snapshot between pages so fast replies are never lost.
+    exec {stream}< <(exec timeout 22s tail -c "+$((size + 1))" -f -s 0.1 -- "$log" 2>/dev/null 9>&-)
+    reader=$!
+    while IFS= read -r -t 4 -u "$stream" line; do
+        bytes=$((bytes + ${#line} + 1))
+        (( bytes <= 262144 )) || break
+        printf '%s\n' "$line"
+        [[ $line == *'[Server thread/INFO]'* ]] || continue
+        if [[ $line =~ $header && ${BASH_REMATCH[1]} == "$page" ]]; then
+            total=$((10#${BASH_REMATCH[2]}))
+        elif (( total > 0 )) && [[ $line =~ $footer ]]; then
+            if (( page == total )); then
+                complete=1
+                break
+            fi
+            next=$((10#${BASH_REMATCH[1]}))
+            if (( next == page + 1 )); then
+                page=$next
+                total=0
+                send "help $page"
+            fi
+        fi
+    done
+    exec {stream}<&-
+    kill "$reader" 2>/dev/null || true
+    wait "$reader" 2>/dev/null || true
+    if (( (total > 0 || page > 1) && ! complete )); then
+        fail 'Minecraft help pagination was interrupted; try again'
+    fi
     current_id=$(stat -Lc '%d:%i' -- "$log" 2>/dev/null) || fail 'Minecraft log is not ready'
     [[ $file_id == "$current_id" ]] || fail 'Minecraft log rotated during help; try again'
 }
