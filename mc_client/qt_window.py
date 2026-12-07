@@ -17,6 +17,7 @@ from .qt_glow import WorkspaceGlow
 from .qt_quick_commands import QuickCommands
 from .qt_search import TextSearch
 from .qt_style import STYLE
+from .qt_updates import UpdateCheck
 
 
 def panel(name, layout_type, margins=(0, 0, 0, 0), spacing=0):
@@ -217,6 +218,11 @@ class MainWindow(QMainWindow):
         row.addStretch()
         self.ssh_status = label("")
         row.addWidget(self.ssh_status)
+        self.update_button = button("Проверить обновления", flat=True)
+        self.update_button.setAccessibleName("Проверить обновления")
+        self.update_button.setToolTip("Проверить обновления")
+        self.update_check = UpdateCheck(self, self.update_button)
+        row.addWidget(self.update_button)
         self.connection_button = button("Подключить")
         row.addWidget(self.connection_button)
         for symbol, title, action in (
@@ -454,6 +460,7 @@ class MainWindow(QMainWindow):
             self.splitter.setSizes([self._console_height, self.height() - self._console_height - 105])
 
     def apply_width(self, width):
+        self.update_button.setText("Проверить обновления" if width >= 980 else "Обновления")
         self.sidebar.setFixedWidth(250 if width >= 1150 else 210 if width >= 900 else 185)
         self.console_title.setVisible(width >= 850)
         self.keyboard_help.setText("Горячие клавиши" if width >= 980 else "⌨")
@@ -462,19 +469,25 @@ class MainWindow(QMainWindow):
         for index in range(self.tabs.count()):
             self.tabs.widget(index).minimap.setVisible(width >= 1150)
 
-    def closeEvent(self, event):
+    def can_close(self):
+        if self.update_check.job is not None:
+            return False
         if self.files is not None:
             pages = [self.tabs.widget(i) for i in range(self.tabs.count())]
             if any(self.files.saving_page(page) for page in pages):
-                event.ignore()
-                return
+                return False
             if any(page.editor.document().isModified() for page in pages):
                 answer = QMessageBox.question(self, "Закрыть приложение?",
                                               "Есть несохранённые файлы. Закрыть приложение?",
                                               defaultButton=QMessageBox.StandardButton.No)
-                if answer != QMessageBox.StandardButton.Yes:
-                    event.ignore()
-                    return
+                return answer == QMessageBox.StandardButton.Yes
+        return True
+
+    def closeEvent(self, event):
+        if not self.update_check.installing and not self.can_close():
+            event.ignore()
+            return
+        if self.files is not None:
             self.files.close()
         if self.connection is not None:
             self.connection.close()
