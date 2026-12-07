@@ -53,6 +53,7 @@ class CommandHighlight(QSyntaxHighlighter):
 
 class CommandLine(QTextEdit):
     editing_command = Signal()
+    requesting_suggestions = Signal(str, int)
     returnPressed = Signal()
 
     def __init__(self, overlay_parent):
@@ -70,6 +71,7 @@ class CommandLine(QTextEdit):
         self.history_index = -1
         self.draft = ""
         self.matches = ()
+        self.suggestion_revision = 0
         self.completion_base = None
         self.applied_row = None
 
@@ -142,7 +144,12 @@ class CommandLine(QTextEdit):
         value = self.text()
         offset = self.textCursor().position() * 2
         prefix = value.encode("utf-16-le")[:offset].decode("utf-16-le", "ignore")
-        self.matches = suggestions(self.commands, value, len(prefix))
+        self.show_suggestions(suggestions(self.commands, value, len(prefix)))
+        if self.hasFocus() and prefix.strip():
+            self.requesting_suggestions.emit(value, self.textCursor().position())
+
+    def show_suggestions(self, matches):
+        self.matches = matches
         self.popup.clear()
         if not self.matches or not self.hasFocus():
             self.popup.hide()
@@ -176,6 +183,7 @@ class CommandLine(QTextEdit):
         self.popup.scrollToItem(self.popup.currentItem())
 
     def dismiss(self):
+        self.suggestion_revision += 1
         self.completion_base = None
         self.applied_row = None
         self.popup.hide()

@@ -10,9 +10,9 @@ import sys
 from threading import Event, Lock
 
 
-ACTIONS = {"status", "logs", "logs-live", "start", "stop", "restart", "command", "catalog"}
+ACTIONS = {"status", "logs", "logs-live", "start", "stop", "restart", "command", "catalog", "suggest"}
 OPERATION_TIMEOUT = 150
-REQUEST_TIMEOUTS = {"status": 15, "catalog": 25}
+REQUEST_TIMEOUTS = {"status": 15, "catalog": 25, "suggest": 15}
 HOST = re.compile(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9_:\[][a-zA-Z0-9_.:\[\]%-]*")
 PROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -74,7 +74,7 @@ class SshSession:
 
     def send(self, action, command=None):
         data = None
-        if action == "command":
+        if action in ("command", "suggest"):
             if not command or not command.strip() or any(
                 ord(char) < 32 or ord(char) == 127 for char in command
             ):

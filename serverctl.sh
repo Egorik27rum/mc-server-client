@@ -117,9 +117,33 @@ catalog() {
     [[ $file_id == "$current_id" ]] || fail 'Minecraft log rotated during help; try again'
 }
 
-[[ $# == 1 ]] || fail 'Usage: serverctl.sh status|logs|logs-live|catalog|start|stop|restart|command'
+suggest() {
+    local id prefix response attempt
+    read -r id prefix || fail 'Expected a completion request'
+    [[ $id =~ ^[a-f0-9]{32}$ && $prefix =~ ^[A-Za-z0-9_-]+$ && ${#prefix} -le 8192 ]] ||
+        fail 'Invalid completion request'
+    [[ -f mods/mcclient-completion.jar ]] || fail 'Completion mod is not installed'
+    running || fail 'Managed server is stopped'
+    mkdir -p -m 700 -- .mcclient-suggestions
+    response=".mcclient-suggestions/$id"
+    touch -- "$response.request"
+    trap "rm -f -- $response.request $response $response.tmp" EXIT
+    send "mcclient_complete $id $prefix"
+    # Release the console lock while Brigadier computes suggestions.
+    exec 9>&-
+    for ((attempt = 0; attempt < 40; attempt++)); do
+        if [[ -f $response ]]; then
+            cat -- "$response"
+            return
+        fi
+        sleep 0.1
+    done
+    fail 'No response from the completion mod'
+}
+
+[[ $# == 1 ]] || fail 'Usage: serverctl.sh status|logs|logs-live|catalog|suggest|start|stop|restart|command'
 case "$1" in
-    status|start|stop|restart|command|catalog)
+    status|start|stop|restart|command|catalog|suggest)
         command -v tmux >/dev/null || fail 'tmux is missing from PATH'
         ;;
 esac
@@ -137,7 +161,7 @@ case "$1" in
     logs-live)
         follow_logs
         ;;
-    start|stop|restart|command|catalog)
+    start|stop|restart|command|catalog|suggest)
         if [[ $1 == command ]]; then
             IFS= read -r command || fail 'Expected one command line on stdin'
             [[ -n ${command//[[:space:]]/} && ! $command =~ [[:cntrl:]] ]] ||
@@ -152,6 +176,7 @@ case "$1" in
             stop) stop ;;
             restart) stop && start ;;
             catalog) catalog ;;
+            suggest) suggest ;;
             command)
                 running || fail 'Managed server is stopped'
                 send "$command"

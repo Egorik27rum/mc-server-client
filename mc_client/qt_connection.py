@@ -1,5 +1,8 @@
 """Run the existing OpenSSH transport without blocking the Qt event loop."""
 
+from base64 import urlsafe_b64encode
+import json
+from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 
@@ -8,8 +11,27 @@ from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from .catalog import load_catalog
 from .console import Console
+from .completion import Suggestion
 from .settings import save_host
 from .ssh import SshSession
+
+
+def live_suggestions(session, value, cursor):
+    prefix = value.encode("utf-16-le")[:cursor * 2].decode("utf-16-le")
+    slash = int(prefix.startswith("/"))
+    encoded = urlsafe_b64encode(prefix[slash:].encode()).decode().rstrip("=")
+    if not encoded or len(encoded) > 8192:
+        return ()
+    rows = json.loads(session.send("suggest", f"{uuid4().hex} {encoded}"))
+    offsets = {0: 0}
+    units = 0
+    for index, character in enumerate(prefix, 1):
+        units += 2 if ord(character) > 0xffff else 1
+        offsets[units] = index
+    return tuple(Suggestion(row["text"], offsets[row["start"] + slash], offsets[row["end"] + slash])
+                 for row in rows
+                 if row["start"] <= row["end"]
+                 and row["start"] + slash in offsets and row["end"] + slash in offsets)
 
 
 STATES = {
@@ -36,6 +58,12 @@ class Connection(QObject):
         self.ssh_available = False
         self.catalog_request = None
         self.next_catalog = 0
+        self.suggestion_request = None
+        self.pending_suggestion = None
+        self.suggestions_available = True
+        self.suggestion_timer = QTimer(self, singleShot=True, interval=200)
+        self.suggestion_timer.timeout.connect(self.request_live_suggestions)
+        window.command.requesting_suggestions.connect(self.queue_suggestions)
         window.command.editing_command.connect(self.request_catalog)
         window.connection_button.clicked.connect(self.toggle)
         window.send.clicked.connect(self.send_command)
@@ -102,6 +130,12 @@ class Connection(QObject):
             self.catalog_request.cancel()
             self.catalog_request = None
         self.next_catalog = 0
+        self.suggestion_timer.stop()
+        if self.suggestion_request:
+            self.suggestion_request[0].cancel()
+        self.suggestion_request = None
+        self.pending_suggestion = None
+        self.suggestions_available = True
         self.window.command.reset_session()
 
     def close(self):
@@ -135,6 +169,36 @@ class Connection(QObject):
 
     def send_command(self):
         self.run("command")
+
+    def queue_suggestions(self, text, cursor):
+        self.pending_suggestion = text, cursor, self.window.command.suggestion_revision
+        self.suggestion_timer.start()
+
+    def request_live_suggestions(self):
+        if (self.pending_suggestion is not None and self.session and self.server_state == "running"
+                and self.suggestions_available and self.suggestion_request is None):
+            text, cursor, revision = self.pending_suggestion
+            self.pending_suggestion = None
+            self.suggestion_request = (self.executor.submit(live_suggestions, self.session, text, cursor),
+                                       text, cursor, revision)
+
+    def finish_live_suggestions(self):
+        if not self.suggestion_request or not self.suggestion_request[0].done():
+            return
+        future, text, cursor, revision = self.suggestion_request
+        self.suggestion_request = None
+        field = self.window.command
+        try:
+            matches = future.result()
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
+            if any(message in str(error) for message in ("not installed", "No response", "Usage: serverctl")):
+                self.suggestions_available = False
+        else:
+            if (field.hasFocus() and (text, cursor) == (field.text(), field.textCursor().position())
+                    and revision == field.suggestion_revision and field.completion_base is None):
+                field.show_suggestions(matches)
+        if not self.suggestion_timer.isActive():
+            self.request_live_suggestions()
 
     def request_catalog(self):
         if (self.session and self.server_state == "running" and self.catalog_request is None
@@ -175,6 +239,7 @@ class Connection(QObject):
         if self.console is None:
             return
         self.append_log(self.console.drain())
+        self.finish_live_suggestions()
         if self.catalog_request is not None and self.catalog_request.done():
             try:
                 self.window.command.set_catalog(self.catalog_request.result())
@@ -200,9 +265,12 @@ class Connection(QObject):
                     if state != self.server_state:
                         self.notice(STATES[state])
                         self.next_catalog = 0
+                        self.suggestions_available = True
                     self.server_state = state
                     if self.window.command.text().strip():
                         self.request_catalog()
+                        if not self.suggestion_timer.isActive():
+                            self.request_live_suggestions()
                     self.last_error = ""
                 else:
                     self.server_state = ""
