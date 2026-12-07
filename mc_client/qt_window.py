@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from .log_styles import LOG_COLORS, split_log
+from .qt_assistant import AssistantTab
 from .qt_command import CommandLine
 from .qt_demo import DIRECTORIES, FILES, LOG
 from .qt_editor import Editor, EditorTabs, Minimap
@@ -102,6 +103,7 @@ class FileTree(QTreeWidget):
 class MainWindow(QMainWindow):
     def __init__(self, host, *, demo=False, conflict=False):
         super().__init__()
+        self.assistant = None
         self.demo = demo
         self.conflict = conflict
         self.connection = None
@@ -150,6 +152,10 @@ class MainWindow(QMainWindow):
 
             self.files = FileWorkspace(self)
             self.connection = Connection(self, host)
+        self.assistant = AssistantTab(self)
+        self.assistant_sizes = None
+        self.tabs.addTab(self.assistant, "Ассистент")
+        self.tabs.currentChanged.connect(self.resize_for_assistant)
         self.install_shortcuts()
         self.apply_width(self.width())
 
@@ -181,13 +187,15 @@ class MainWindow(QMainWindow):
             self.focus_file_search()
         elif self.console_body.isVisible() and self.console_body.isAncestorOf(focus):
             self.text_search.start(self.output)
-        elif page := self.tabs.currentWidget():
+        elif self.assistant is self.tabs.currentWidget() and self.assistant is not None:
+            self.text_search.start(self.assistant.transcript)
+        elif page := self.current_editor_page():
             self.text_search.start(page.editor)
         else:
             self.focus_file_search()
 
     def go_to_line(self):
-        if page := self.tabs.currentWidget():
+        if page := self.current_editor_page():
             editor = page.editor
             current = editor.textCursor().blockNumber() + 1
             line, accepted = QInputDialog.getInt(self, "Перейти к строке", "Номер строки",
@@ -198,14 +206,15 @@ class MainWindow(QMainWindow):
                 editor.setFocus()
 
     def replace_text(self):
-        if page := self.tabs.currentWidget():
+        if page := self.current_editor_page():
             if not page.editor.isReadOnly():
                 self.text_search.start(page.editor, replace=True)
 
     def cycle_tab(self, step):
         if self.tabs.count():
             self.tabs.setCurrentIndex((self.tabs.currentIndex() + step) % self.tabs.count())
-            self.tabs.currentWidget().editor.setFocus()
+            page = self.current_editor_page()
+            (page.editor if page else self.assistant.prompt).setFocus()
 
     def make_header(self):
         widget = WindowHeader()
@@ -466,14 +475,14 @@ class MainWindow(QMainWindow):
         self.keyboard_help.setText("Горячие клавиши" if width >= 980 else "⌨")
         self.quick_button.setText("Быстрые команды" if width >= 850 else "Команды")
         self.quick_button.setAccessibleName("Быстрые команды")
-        for index in range(self.tabs.count()):
-            self.tabs.widget(index).minimap.setVisible(width >= 1150)
+        for page in self.file_pages():
+            page.minimap.setVisible(width >= 1150)
 
     def can_close(self):
-        if self.update_check.job is not None:
+        if self.update_check.job is not None or (self.assistant and self.assistant.job is not None):
             return False
         if self.files is not None:
-            pages = [self.tabs.widget(i) for i in range(self.tabs.count())]
+            pages = self.file_pages()
             if any(self.files.saving_page(page) for page in pages):
                 return False
             if any(page.editor.document().isModified() for page in pages):
@@ -487,6 +496,8 @@ class MainWindow(QMainWindow):
         if not self.update_check.installing and not self.can_close():
             event.ignore()
             return
+        if self.assistant is not None:
+            self.assistant.shutdown()
         if self.files is not None:
             self.files.close()
         if self.connection is not None:
@@ -573,10 +584,28 @@ class MainWindow(QMainWindow):
         else:
             self.files.open(item)
 
+    def resize_for_assistant(self, _index=None):
+        collapsed = self.tabs.currentWidget() is self.assistant and self.assistant.body.isHidden()
+        if collapsed and self.console_body.isVisible():
+            if self.assistant_sizes is None:
+                self.assistant_sizes = self.splitter.sizes()
+            self.splitter.setSizes([self.splitter.height(), 135])
+        elif self.assistant_sizes is not None:
+            self.splitter.setSizes(self.assistant_sizes)
+            self.assistant_sizes = None
+
+    def file_pages(self):
+        return [self.tabs.widget(i) for i in range(self.tabs.count())
+                if self.tabs.widget(i) is not self.assistant]
+
+    def current_editor_page(self):
+        page = self.tabs.currentWidget()
+        return page if page is not self.assistant else None
+
     def find_tab(self, path, host):
         for index in range(self.tabs.count()):
             page = self.tabs.widget(index)
-            if page.path == path and page.host == host:
+            if page is not self.assistant and page.path == path and page.host == host:
                 return index
         return -1
 
@@ -620,7 +649,8 @@ class MainWindow(QMainWindow):
         page.editor.textChanged.connect(page.minimap.update)
         page.editor.document().modificationChanged.connect(
             lambda modified: self.update_tab_title(page, modified))
-        index = self.tabs.addTab(page, path.rsplit("/", 1)[-1])
+        assistant_index = self.tabs.indexOf(self.assistant) if self.assistant is not None else -1
+        index = self.tabs.insertTab(assistant_index, page, path.rsplit("/", 1)[-1])
         if host:
             self.tabs.setTabToolTip(index, f"{host} · {path}")
         close = button("×", name="closeTab", flat=True)
@@ -639,6 +669,10 @@ class MainWindow(QMainWindow):
 
     def close_tab(self, index):
         page = self.tabs.widget(index)
+        if page is self.assistant and page is not None:
+            if not self.assistant.body.isHidden():
+                self.assistant.toggle_collapsed()
+            return
         if page is None or (self.files and self.files.saving_page(page)):
             return
         if page.editor.document().isModified():
@@ -651,7 +685,8 @@ class MainWindow(QMainWindow):
         page.deleteLater()
 
     def update_editor_status(self, _index=None):
-        page = self.tabs.currentWidget()
+        page = self.current_editor_page()
+        self.save.setVisible(self.assistant is None or self.tabs.currentWidget() is not self.assistant)
         self.filename_status.setText(page.path.rsplit("/", 1)[-1] if page else "")
         self.filename_status.setToolTip(page.host if page and page.host else "")
         text_file = getattr(page, "text_file", None)

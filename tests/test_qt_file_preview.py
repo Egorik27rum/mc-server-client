@@ -35,7 +35,7 @@ class FilePreviewTest(unittest.TestCase):
         window = MainWindow(None, demo=True)
         self.addCleanup(window.close)
         window.show()
-        while window.tabs.count():
+        while window.file_pages():
             window.close_tab(0)
         page = window.open_file("test.txt", "alpha beta alpha")
         self.app.processEvents()
@@ -58,8 +58,8 @@ class FilePreviewTest(unittest.TestCase):
         second.editor.setFocus()
         ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
         QTest.keyClick(second.editor, Qt.Key.Key_Tab, ctrl)
-        self.assertIs(window.tabs.currentWidget(), page)
-        QTest.keyClick(page.editor, Qt.Key.Key_Backtab, ctrl | shift)
+        self.assertIs(window.tabs.currentWidget(), window.assistant)
+        QTest.keyClick(window.assistant.prompt, Qt.Key.Key_Backtab, ctrl | shift)
         self.assertIs(window.tabs.currentWidget(), second)
         QTest.keyClick(second.editor, Qt.Key.Key_P, ctrl)
         self.assertTrue(window.filter.hasFocus())
@@ -148,6 +148,44 @@ class FilePreviewTest(unittest.TestCase):
         workspace.job[0].result(timeout=5)
         workspace.finish_job()
         self.assertEqual(root.childCount(), 2)
+
+    def test_assistant_tabs_attachments_and_permissions(self):
+        window = MainWindow(None, demo=True)
+        self.addCleanup(window.close)
+        window.resize(720, 540)
+        window.show()
+        assistant = window.assistant
+        file_page = window.open_file("assistant-test.txt", "max-players=37")
+        window.tabs.setCurrentWidget(assistant)
+        assistant.attach_editor(file_page)
+        assistant.prompt.setPlainText("Черновик")
+        assistant.toggle.click()
+        self.assertTrue(assistant.body.isHidden())
+        assistant.toggle.click()
+        self.assertEqual(assistant.prompt.toPlainText(), "Черновик")
+        self.assertEqual(assistant.attachments[file_page.path], "max-players=37")
+        assistant.open_attachment(file_page.path)
+        self.assertIs(window.tabs.currentWidget(), file_page)
+        assistant.remove_attachment(file_page.path)
+        self.assertEqual(assistant.attachments, {})
+
+        session = Mock(host="test")
+        window.connection = Mock(session=session)
+        action = ("Сервер будет перезапущен", "restart", "")
+        assistant.handle_response(session, "read-only", action)
+        session.send.assert_not_called()
+        self.assertIn("заблокировано", assistant.transcript.toPlainText())
+        QTimer.singleShot(0, lambda: QApplication.activeModalWidget().button(
+            QMessageBox.StandardButton.No).click())
+        assistant.handle_response(session, "confirm", action)
+        session.send.assert_not_called()
+        self.assertIn("отменено", assistant.transcript.toPlainText())
+
+        session.send.return_value = ""
+        assistant.handle_response(session, "full", action)
+        assistant.job[0].result(timeout=5)
+        assistant.finish()
+        session.send.assert_called_once_with("restart")
 
     def remote(self, data):
         class Sftp:
