@@ -131,8 +131,11 @@ class ServerFiles:
     def __init__(self, session):
         self.session = session
 
+    def open_files(self, **options):
+        return open_sftp(self.session, **options)
+
     def list(self, directory):
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             remote = self.remote_path(sftp, directory, directory=True)
             entries = self.entries(sftp, remote)
             return sorted(entries, key=lambda entry: (not entry[1], entry[0].casefold(), entry[0]))
@@ -153,7 +156,7 @@ class ServerFiles:
         scanned = 0
         incomplete = False
         needle = query.casefold()
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             root = self.remote_path(sftp, "", directory=True)
             while folders and scanned < 300:
                 folder = folders.popleft()
@@ -179,7 +182,7 @@ class ServerFiles:
         return sorted(matches, key=str.casefold), incomplete or bool(folders)
 
     def read(self, path):
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             remote = self.remote_path(sftp, path)
             snapshot = self.snapshot(sftp, remote)
             if snapshot is None:
@@ -189,7 +192,7 @@ class ServerFiles:
     def read_previewable(self, path, *, archive=False):
         preview = None
         try:
-            with open_sftp(self.session, timeout_seconds=1200) as sftp:
+            with self.open_files(timeout_seconds=1200) as sftp:
                 remote = self.remote_path(sftp, path)
                 attrs = self.regular_file(sftp, remote)
                 if attrs.st_size is not None and attrs.st_size > MAX_BYTES:
@@ -226,7 +229,7 @@ class ServerFiles:
         destination = Path(destination)
         temporary = None
         try:
-            with open_sftp(self.session, timeout_seconds=1200) as sftp:
+            with self.open_files(timeout_seconds=1200) as sftp:
                 remote = self.remote_path(sftp, path)
                 before = self.regular_file(sftp, remote)
                 with NamedTemporaryFile(dir=destination.parent, delete=False) as target:
@@ -245,12 +248,12 @@ class ServerFiles:
                 temporary.unlink(missing_ok=True)
 
     def upload(self, source, destination):
-        with Path(source).open("rb") as local, open_sftp(self.session, timeout_seconds=1200) as sftp:
+        with Path(source).open("rb") as local, self.open_files(timeout_seconds=1200) as sftp:
             remote = self.remote_path(sftp, destination)
             self.publish_file(sftp, remote, local)
 
     def duplicate(self, path, destination):
-        with open_sftp(self.session, timeout_seconds=1200) as sftp:
+        with self.open_files(timeout_seconds=1200) as sftp:
             source = self.remote_path(sftp, path)
             attrs = self.regular_file(sftp, source)
             remote = self.remote_path(sftp, destination)
@@ -275,7 +278,7 @@ class ServerFiles:
                     sftp.remove(temporary)
 
     def create(self, path, *, directory):
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             remote = self.remote_path(sftp, path)
             if directory:
                 sftp.mkdir(remote)
@@ -283,27 +286,27 @@ class ServerFiles:
                 self.publish_file(sftp, remote, None)
 
     def move(self, path, destination):
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             source = self.remote_path(sftp, path)
             self.regular_file(sftp, source)
             target = self.remote_path(sftp, destination)
             sftp.rename(source, target)
 
     def delete(self, path):
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             remote = self.remote_path(sftp, path)
             self.regular_file(sftp, remote)
             sftp.remove(remote)
 
     def properties(self, path, *, directory=False):
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             remote = self.remote_path(sftp, path, directory=directory)
             return sftp.lstat(remote) if directory else self.regular_file(sftp, remote)
 
     def change_permissions(self, path, mode, *, directory=False):
         if not 0 <= mode <= 0o7777:
             raise ValueError("Укажите права доступа от 000 до 7777.")
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             remote = self.remote_path(sftp, path, directory=directory)
             if not directory:
                 self.regular_file(sftp, remote)
@@ -312,7 +315,7 @@ class ServerFiles:
     def save(self, path, expected, data):
         if len(data) > MAX_FILE_SIZE:
             raise ValueError("Размер текстового файла превышает 2 МиБ.")
-        with open_sftp(self.session) as sftp:
+        with self.open_files() as sftp:
             remote = self.remote_path(sftp, path)
             current = self.snapshot(sftp, remote)
             if current != expected:
