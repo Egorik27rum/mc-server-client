@@ -424,6 +424,12 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(lambda: self.text_search.dismiss(focus=False)
                                          if self.text_search.target is not self.output else None)
         column.addWidget(self.tabs, 1)
+        from .qt_assistant import Assistant
+
+        self.assistant = Assistant(self)
+        self.assistant.hide()
+        column.addWidget(self.assistant, 1)
+        self.tabs.currentChanged.connect(self.update_assistant_visibility)
         self.save = button("Сохранить")
         self.save.setShortcut(QKeySequence(QKeySequence.StandardKey.Save))
         self.save.setEnabled(False)
@@ -461,6 +467,15 @@ class MainWindow(QMainWindow):
             self._console_height = self.console_body.height()
             self.console_body.hide()
             self.collapse_button.setText("Развернуть ⌄")
+
+        self.update_assistant_visibility()
+
+    def update_assistant_visibility(self, _index=None):
+        visible = self.console_body.isHidden() and self.tabs.count() == 0
+        self.tabs.setVisible(not visible)
+        self.assistant.setVisible(visible)
+        if not visible:
+            self.assistant.cancel_request()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -501,6 +516,7 @@ class MainWindow(QMainWindow):
             return
         if self.files is not None:
             self.files.close()
+        self.assistant.shutdown()
         if self.connection is not None:
             self.connection.close()
         super().closeEvent(event)
