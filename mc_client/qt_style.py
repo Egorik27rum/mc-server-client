@@ -18,6 +18,11 @@ QWidget#conflictBar { background: #182437; }
 QWidget#statusBar QLabel { font-size: 11px; }
 QPlainTextEdit, QTextEdit { border: 0; selection-background-color: #294361; font: 14px "Consolas"; }
 QDialog QPlainTextEdit { background: #101827; border: 1px solid #202e42; color: #e5edf7; }
+QTableWidget#shortcutTable { background: #101827; border: 1px solid #202e42; gridline-color: #202e42; }
+QTableWidget#shortcutTable QHeaderView::section {
+    background: #182437; color: #e5edf7; border: 0;
+    border-bottom: 1px solid #202e42; padding: 5px 8px; font-weight: 600;
+}
 QDialog QListWidget, QDialog QScrollArea, QDialog QScrollArea QWidget {
     background: #101827; border: 0;
 }
@@ -42,6 +47,7 @@ QPushButton#send:hover { background: #97daff; }
 QPushButton#send:disabled { background: #182437; color: #829ab7; }
 QPushButton[flat="true"], QToolButton[flat="true"] { background: transparent; border: 0; color: #a4b7cf; }
 QPushButton[flat="true"]:hover, QToolButton[flat="true"]:hover { background: #182437; }
+QWidget#consoleHeader QPushButton { padding: 5px 5px; }
 QTabBar::tab { background: #0d1423; color: #a4b7cf; border: 0; border-top: 2px solid #0d1423;
     border-bottom: 1px solid #202e42; min-width: 155px; padding: 10px 12px; }
 QTabBar::tab:selected { background: #142139; color: #e5edf7; border-top-color: #55e5ca; }

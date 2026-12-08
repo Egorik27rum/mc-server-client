@@ -5,7 +5,7 @@ import tarfile
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -13,7 +13,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QMessageBox, QTreeWidget
+    from PySide6.QtGui import QContextMenuEvent
+    from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QTableWidget, QTreeWidget
 
     from mc_client.qt_preview import PreviewDialog
     from mc_client.qt_window import MainWindow
@@ -70,6 +71,83 @@ class FilePreviewTest(unittest.TestCase):
         page.editor.document().setModified(False)
         QTest.keyClick(page.editor, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(window.find_tab("test.txt", None), -1)
+
+    def test_keyboard_reference_and_file_context_menu(self):
+        window = MainWindow(None, demo=True)
+        self.addCleanup(window.close)
+        window.resize(720, 540)
+        window.show()
+        self.app.processEvents()
+        self.assertTrue(window.keyboard_help.isVisible())
+        self.assertLess(window.keyboard_help.geometry().right(), window.collapse_button.geometry().left())
+        seen = []
+
+        def inspect_help():
+            dialog = QApplication.activeModalWidget()
+            seen.append(dialog.findChild(QTableWidget).item(1, 0).text())
+            dialog.reject()
+
+        QTimer.singleShot(0, inspect_help)
+        window.keyboard_help.click()
+        self.assertEqual(seen, ["Ctrl+F"])
+
+        tree = window.tree
+        root = tree.topLevelItem(0)
+        file_item = next(root.child(i) for i in range(root.childCount())
+                         if root.child(i).data(0, Qt.ItemDataRole.UserRole))
+        center = tree.visualItemRect(file_item).center()
+        count = window.tabs.count()
+
+        def inspect_menu():
+            menu = QApplication.activePopupWidget()
+            if isinstance(menu, QMenu):
+                seen.extend(action.text() for action in menu.actions())
+                menu.close()
+
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.RightButton, pos=center)
+        QTimer.singleShot(0, inspect_menu)
+        QApplication.sendEvent(tree.viewport(), QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, center, tree.viewport().mapToGlobal(center)))
+        self.assertIn("Копировать путь", seen)
+        self.assertIn("Дублировать…", seen)
+        self.assertEqual(window.tabs.count(), count)
+
+    def test_file_context_duplicate_updates_tree(self):
+        with patch("mc_client.qt_connection.Connection"):
+            window = MainWindow("test")
+        self.addCleanup(window.close)
+        window.show()
+        self.app.processEvents()
+        workspace = window.files
+        remote = Mock(session=SimpleNamespace(host="test"))
+        remote.list.return_value = [("sample.txt", False), ("copy.txt", False)]
+        workspace.files = remote
+        workspace.replace_root([("sample.txt", False)])
+        workspace.update_controls()
+        tree = window.tree
+        root = tree.topLevelItem(0)
+        center = tree.visualItemRect(root.child(0)).center()
+        invoked = []
+
+        def choose_duplicate():
+            menu = QApplication.activePopupWidget()
+            entry = next(action for action in menu.actions() if action.text() == "Дублировать…")
+            invoked.append(entry.isEnabled())
+            entry.trigger()
+            menu.close()
+
+        with patch("mc_client.qt_file_menu.QInputDialog.getText", return_value=("copy.txt", True)):
+            QTimer.singleShot(0, choose_duplicate)
+            QApplication.sendEvent(tree.viewport(), QContextMenuEvent(
+                QContextMenuEvent.Reason.Mouse, center, tree.viewport().mapToGlobal(center)))
+        self.assertEqual(invoked, [True])
+        self.assertIsNotNone(workspace.job)
+        workspace.job[0].result(timeout=5)
+        workspace.finish_job()
+        remote.duplicate.assert_called_once_with("sample.txt", "copy.txt")
+        workspace.job[0].result(timeout=5)
+        workspace.finish_job()
+        self.assertEqual(root.childCount(), 2)
 
     def remote(self, data):
         class Sftp:

@@ -4,10 +4,13 @@ from contextlib import contextmanager, suppress
 from collections import deque
 from dataclasses import dataclass
 import codecs
+import os
 import posixpath
+import shutil
 import stat
 import subprocess
-from tempfile import TemporaryFile
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryFile
 from threading import Timer
 from uuid import uuid4
 
@@ -84,7 +87,8 @@ class ProcessChannel:
 
 @contextmanager
 def open_sftp(session, *, timeout_seconds=REQUEST_TIMEOUT):
-    args = ssh_options(session.host) + ["-s", session.host, "sftp"]
+    options = session.options() if hasattr(session, "options") else ssh_options(session.host)
+    args = options + ["-s", session.host, "sftp"]
     with TemporaryFile() as errors:
         with session.open_process(args, stdin=subprocess.PIPE, stderr=errors) as child:
             expired = False
@@ -187,9 +191,7 @@ class ServerFiles:
         try:
             with open_sftp(self.session, timeout_seconds=1200) as sftp:
                 remote = self.remote_path(sftp, path)
-                attrs = sftp.lstat(remote)
-                if not stat.S_ISREG(attrs.st_mode or 0):
-                    raise ValueError("Можно открыть только обычный файл сервера.")
+                attrs = self.regular_file(sftp, remote)
                 if attrs.st_size is not None and attrs.st_size > MAX_BYTES:
                     raise ValueError("Размер файла превышает 1 ГиБ.")
                 with sftp.open(remote, "rb") as source:
@@ -209,6 +211,103 @@ class ServerFiles:
             if preview is not None:
                 preview.close()
             raise
+
+    @staticmethod
+    def regular_file(sftp, remote):
+        attrs = sftp.lstat(remote)
+        if not stat.S_ISREG(attrs.st_mode or 0):
+            raise ValueError("Можно выбрать только обычный файл сервера.")
+        return attrs
+
+    def download_and_delete(self, path, destination):
+        self.download(path, destination, remove=True)
+
+    def download(self, path, destination, *, remove=False):
+        destination = Path(destination)
+        temporary = None
+        try:
+            with open_sftp(self.session, timeout_seconds=1200) as sftp:
+                remote = self.remote_path(sftp, path)
+                before = self.regular_file(sftp, remote)
+                with NamedTemporaryFile(dir=destination.parent, delete=False) as target:
+                    temporary = Path(target.name)
+                    with sftp.open(remote, "rb") as source:
+                        shutil.copyfileobj(source, target, 128 * 1024)
+                os.replace(temporary, destination)
+                if remove:
+                    after = self.regular_file(sftp, remote)
+                    fields = ("st_size", "st_mtime", "st_mode", "st_uid", "st_gid")
+                    if any(getattr(before, field) != getattr(after, field) for field in fields):
+                        raise ValueError("Копия сохранена. Файл на сервере изменился и остался на месте.")
+                    sftp.remove(remote)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def upload(self, source, destination):
+        with Path(source).open("rb") as local, open_sftp(self.session, timeout_seconds=1200) as sftp:
+            remote = self.remote_path(sftp, destination)
+            self.publish_file(sftp, remote, local)
+
+    def duplicate(self, path, destination):
+        with open_sftp(self.session, timeout_seconds=1200) as sftp:
+            source = self.remote_path(sftp, path)
+            attrs = self.regular_file(sftp, source)
+            remote = self.remote_path(sftp, destination)
+            with sftp.open(source, "rb") as incoming:
+                self.publish_file(sftp, remote, incoming, stat.S_IMODE(attrs.st_mode) & 0o777)
+
+    @staticmethod
+    def publish_file(sftp, destination, source, mode=0o600):
+        temporary = posixpath.join(posixpath.dirname(destination), ".mc-client-" + uuid4().hex)
+        created = False
+        try:
+            with sftp.open(temporary, "wx") as pending:
+                created = True
+                sftp.chmod(temporary, 0o600)
+                if source is not None:
+                    shutil.copyfileobj(source, pending, 128 * 1024)
+            sftp.chmod(temporary, mode)
+            sftp.rename(temporary, destination)
+        finally:
+            if created:
+                with suppress(OSError, EOFError, SSHException, SFTPError):
+                    sftp.remove(temporary)
+
+    def create(self, path, *, directory):
+        with open_sftp(self.session) as sftp:
+            remote = self.remote_path(sftp, path)
+            if directory:
+                sftp.mkdir(remote)
+            else:
+                self.publish_file(sftp, remote, None)
+
+    def move(self, path, destination):
+        with open_sftp(self.session) as sftp:
+            source = self.remote_path(sftp, path)
+            self.regular_file(sftp, source)
+            target = self.remote_path(sftp, destination)
+            sftp.rename(source, target)
+
+    def delete(self, path):
+        with open_sftp(self.session) as sftp:
+            remote = self.remote_path(sftp, path)
+            self.regular_file(sftp, remote)
+            sftp.remove(remote)
+
+    def properties(self, path, *, directory=False):
+        with open_sftp(self.session) as sftp:
+            remote = self.remote_path(sftp, path, directory=directory)
+            return sftp.lstat(remote) if directory else self.regular_file(sftp, remote)
+
+    def change_permissions(self, path, mode, *, directory=False):
+        if not 0 <= mode <= 0o7777:
+            raise ValueError("Укажите права доступа от 000 до 7777.")
+        with open_sftp(self.session) as sftp:
+            remote = self.remote_path(sftp, path, directory=directory)
+            if not directory:
+                self.regular_file(sftp, remote)
+            sftp.chmod(remote, mode)
 
     def save(self, path, expected, data):
         if len(data) > MAX_FILE_SIZE:
@@ -245,9 +344,7 @@ class ServerFiles:
     @staticmethod
     def snapshot(sftp, remote):
         try:
-            attrs = sftp.lstat(remote)
-            if not stat.S_ISREG(attrs.st_mode or 0):
-                raise ValueError("Можно открыть только обычный файл сервера.")
+            attrs = ServerFiles.regular_file(sftp, remote)
             if attrs.st_size is not None and attrs.st_size > MAX_FILE_SIZE:
                 raise ValueError("Размер текстового файла превышает 2 МиБ.")
             with sftp.open(remote, "rb") as source:
@@ -258,14 +355,14 @@ class ServerFiles:
             raise ValueError("Размер текстового файла превышает 2 МиБ.")
         return Snapshot(data, attrs.st_mode)
 
-    @staticmethod
-    def remote_path(sftp, path, *, directory=False):
+    def remote_path(self, sftp, path, *, directory=False):
         parts = path.split("/") if path else []
-        if any(part in ("", ".", "..") or "\\" in part or "\0" in part for part in parts):
+        if any(part in ("", ".", "..") or "\\" in part or "\0" in part
+               or part.startswith(".mc-client-") for part in parts):
             raise ValueError("Недопустимый путь к файлу сервера.")
         if not directory and not parts:
             raise ValueError("Выберите файл сервера.")
-        remote = posixpath.join(sftp.normalize("."), "mc-server")
+        remote = getattr(self.session, "directory", None) or posixpath.join(sftp.normalize("."), "mc-server")
         parents = parts if directory else parts[:-1]
         for part in ["", *parents]:
             remote = posixpath.join(remote, part) if part else remote

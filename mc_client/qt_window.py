@@ -1,20 +1,23 @@
 """Main Qt Widgets window for the server workspace."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QContextMenuEvent, QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
-    QSizeGrip, QSplitter, QStackedLayout, QTabBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QSizePolicy, QSizeGrip, QSplitter, QStackedLayout, QTabBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .log_styles import LOG_COLORS, split_log
 from .qt_command import CommandLine
 from .qt_demo import DIRECTORIES, FILES, LOG
 from .qt_editor import Editor, EditorTabs, Minimap
+from .qt_file_menu import FileMenu
+from .qt_keyboard_help import show_keyboard_help
 from .qt_glow import WorkspaceGlow
 from .qt_quick_commands import QuickCommands
 from .qt_search import TextSearch
 from .qt_style import STYLE
+from .qt_updates import UpdateCheck
 
 
 def panel(name, layout_type, margins=(0, 0, 0, 0), spacing=0):
@@ -58,13 +61,52 @@ class WindowHeader(QWidget):
         super().mouseDoubleClickEvent(event)
 
 
+class FileTree(QTreeWidget):
+    open_clicked = Signal(QTreeWidgetItem, int)
+    menu_requested = Signal(QTreeWidgetItem, QPoint)
+
+    def mousePressEvent(self, event):
+        self.pressed_item = (self.itemAt(event.position().toPoint())
+                             if event.button() == Qt.MouseButton.LeftButton else None)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        item = self.itemAt(event.position().toPoint())
+        pressed = getattr(self, "pressed_item", None)
+        self.pressed_item = None
+        super().mouseReleaseEvent(event)
+        if item is not None and item is pressed and event.button() == Qt.MouseButton.LeftButton:
+            self.open_clicked.emit(item, 0)
+
+    def keyPressEvent(self, event):
+        item = self.currentItem()
+        if item is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.open_clicked.emit(item, 0)
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            item = self.currentItem()
+            position = self.viewport().mapToGlobal(self.visualItemRect(item).center()) if item else event.globalPos()
+        else:
+            item = self.itemAt(self.viewport().mapFromGlobal(event.globalPos()))
+            position = event.globalPos()
+        if item is not None:
+            self.setCurrentItem(item)
+            self.menu_requested.emit(item, position)
+            event.accept()
+
+
 class MainWindow(QMainWindow):
-    def __init__(self, host, *, demo=False, conflict=False):
+    def __init__(self, host, *, demo=False, conflict=False, profile=None):
         super().__init__()
         self.demo = demo
         self.conflict = conflict
         self.connection = None
         self.files = None
+        self.copied_remote_file = None
         self.quick_commands = None
         self.quick_available = demo
         self._console_height = 220
@@ -107,7 +149,7 @@ class MainWindow(QMainWindow):
             from .qt_files import FileWorkspace
 
             self.files = FileWorkspace(self)
-            self.connection = Connection(self, host)
+            self.connection = Connection(self, host, profile=profile)
         self.install_shortcuts()
         self.apply_width(self.width())
 
@@ -123,6 +165,7 @@ class MainWindow(QMainWindow):
             ("Ctrl+Tab", lambda: self.cycle_tab(1)),
             ("Ctrl+Shift+Tab", lambda: self.cycle_tab(-1)),
             ("F5", self.refresh_tree),
+            ("F1", lambda: show_keyboard_help(self)),
         ):
             QShortcut(QKeySequence(shortcut), self).activated.connect(action)
 
@@ -175,6 +218,11 @@ class MainWindow(QMainWindow):
         row.addStretch()
         self.ssh_status = label("")
         row.addWidget(self.ssh_status)
+        self.update_button = button("Проверить обновления", flat=True)
+        self.update_button.setAccessibleName("Проверить обновления")
+        self.update_button.setToolTip("Проверить обновления")
+        self.update_check = UpdateCheck(self, self.update_button)
+        row.addWidget(self.update_button)
         self.connection_button = button("Подключить")
         row.addWidget(self.connection_button)
         for symbol, title, action in (
@@ -230,14 +278,32 @@ class MainWindow(QMainWindow):
         self.filter.returnPressed.connect(self.search_files)
         row.addWidget(self.search_button)
         column.addWidget(query)
-        self.tree = QTreeWidget()
+        self.tree = FileTree()
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(16)
         self.tree.setUniformRowHeights(True)
-        self.tree.itemActivated.connect(self.open_item)
-        self.tree.itemClicked.connect(self.open_item)
+        self.tree.open_clicked.connect(self.open_item)
+        self.tree.menu_requested.connect(self.show_file_menu)
         column.addWidget(self.tree, 1)
         return self.sidebar
+
+    def show_file_menu(self, item, position):
+        path = item.data(0, Qt.ItemDataRole.UserRole)
+        if self.demo:
+            directory = path is None
+            if directory:
+                node = item
+                folders = []
+                while node.parent() is not None:
+                    folders.append(node.text(0))
+                    node = node.parent()
+                path = "/".join(reversed(folders))
+        else:
+            from .qt_files import DIRECTORY
+
+            directory = item.data(0, DIRECTORY)
+        if path is not None:
+            FileMenu(self, item, path, directory).show(position)
 
     def make_console_header(self):
         widget, row = panel("consoleHeader", QHBoxLayout, (14, 0, 12, 0))
@@ -253,12 +319,19 @@ class MainWindow(QMainWindow):
             control = button(title, flat=True)
             self.server_buttons[action] = control
             row.addWidget(control)
+        self.keyboard_help = button("Горячие клавиши", flat=True)
+        self.keyboard_help.setAccessibleName("Горячие клавиши")
+        self.keyboard_help.setToolTip("Горячие клавиши (F1)")
+        self.keyboard_help.clicked.connect(lambda: show_keyboard_help(self))
+        row.addWidget(self.keyboard_help)
         self.quick_button = button("Быстрые команды", flat=True)
         self.quick_button.clicked.connect(self.show_quick_commands)
         row.addWidget(self.quick_button)
         self.collapse_button = button("Свернуть ⌃", flat=True)
         self.collapse_button.clicked.connect(self.toggle_console)
         row.addWidget(self.collapse_button)
+        for control in (*self.server_buttons.values(), self.keyboard_help, self.quick_button, self.collapse_button):
+            control.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         return widget
 
     def make_console_body(self):
@@ -387,26 +460,34 @@ class MainWindow(QMainWindow):
             self.splitter.setSizes([self._console_height, self.height() - self._console_height - 105])
 
     def apply_width(self, width):
+        self.update_button.setText("Проверить обновления" if width >= 980 else "Обновления")
         self.sidebar.setFixedWidth(250 if width >= 1150 else 210 if width >= 900 else 185)
         self.console_title.setVisible(width >= 850)
+        self.keyboard_help.setText("Горячие клавиши" if width >= 980 else "⌨")
         self.quick_button.setText("Быстрые команды" if width >= 850 else "Команды")
         self.quick_button.setAccessibleName("Быстрые команды")
         for index in range(self.tabs.count()):
             self.tabs.widget(index).minimap.setVisible(width >= 1150)
 
-    def closeEvent(self, event):
+    def can_close(self):
+        if self.update_check.job is not None:
+            return False
         if self.files is not None:
             pages = [self.tabs.widget(i) for i in range(self.tabs.count())]
             if any(self.files.saving_page(page) for page in pages):
-                event.ignore()
-                return
+                return False
             if any(page.editor.document().isModified() for page in pages):
                 answer = QMessageBox.question(self, "Закрыть приложение?",
                                               "Есть несохранённые файлы. Закрыть приложение?",
                                               defaultButton=QMessageBox.StandardButton.No)
-                if answer != QMessageBox.StandardButton.Yes:
-                    event.ignore()
-                    return
+                return answer == QMessageBox.StandardButton.Yes
+        return True
+
+    def closeEvent(self, event):
+        if not self.update_check.installing and not self.can_close():
+            event.ignore()
+            return
+        if self.files is not None:
             self.files.close()
         if self.connection is not None:
             self.connection.close()
