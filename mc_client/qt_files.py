@@ -209,7 +209,7 @@ class FileWorkspace(QObject):
                     hasattr(page, "snapshot") and page.editor.document().isModified())
 
     def save(self):
-        page = self.window.current_editor_page()
+        page = self.window.tabs.currentWidget()
         if not self.can_save(page) or self.job is not None:
             return
         if page.conflict is not None:
@@ -335,7 +335,7 @@ class FileWorkspace(QObject):
         self.window.filter.setEnabled(self.root_loaded)
         self.window.refresh_files.setEnabled(self.files is not None and not pending)
         self.window.search_button.setEnabled(self.files is not None and not pending)
-        page = self.window.current_editor_page()
+        page = self.window.tabs.currentWidget()
         self.window.save.setEnabled(self.can_save(page) and not pending)
         if page and page.resolve_button:
             page.resolve_button.setEnabled(bool(page.conflict and self.files and not pending
