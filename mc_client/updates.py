@@ -4,12 +4,16 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from .host_tools import host_command
+
 REPOSITORY = "Egorik27rum/mc-server-client"
+FLATPAK = "MinecraftServerClient-x86_64.flatpak"
 APPIMAGE = "MinecraftServerClient-x86_64.AppImage"
 ASSET = "MinecraftServerClient-Setup-x64.exe"
 API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
@@ -70,6 +74,18 @@ def linux_version():
         return version
     except (OSError, ValueError):
         return None
+
+
+def install_flatpak_update(url, expected, size):
+    cache = Path(os.environ["XDG_CACHE_HOME"])
+    with tempfile.TemporaryDirectory(prefix="minecraft-client-update-", dir=cache) as directory:
+        bundle = download_setup(url, expected, size, directory=Path(directory), suffix=".flatpak")
+        result = subprocess.run(
+            host_command("flatpak", "install", "--user", "--or-update", "--noninteractive", "--bundle", str(bundle)),
+            capture_output=True, text=True,
+        )
+        if result.returncode:
+            raise OSError(result.stderr.strip() or "Flatpak не смог установить обновление.")
 
 
 def replace_appimage(path, url, expected, size):

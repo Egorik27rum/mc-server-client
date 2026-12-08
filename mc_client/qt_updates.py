@@ -10,7 +10,10 @@ from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMessageBox
 
-from .updates import APPIMAGE, REPOSITORY, download_setup, installed_client, latest_release, linux_version, replace_appimage
+from .updates import (
+    APPIMAGE, FLATPAK, REPOSITORY, download_setup, install_flatpak_update,
+    installed_client, latest_release, linux_version, replace_appimage,
+)
 
 
 class UpdateCheck(QObject):
@@ -38,6 +41,8 @@ class UpdateCheck(QObject):
             if version and image:
                 self.submit(latest_release, version, APPIMAGE,
                             done=lambda release: self.offer_appimage(Path(image), release))
+            elif version and Path("/.flatpak-info").is_file():
+                self.submit(latest_release, version, FLATPAK, done=self.offer_flatpak)
             else:
                 QDesktopServices.openUrl(QUrl(f"https://github.com/{REPOSITORY}/releases/latest"))
             return
@@ -59,6 +64,15 @@ class UpdateCheck(QObject):
             done(future.result())
         except (OSError, ValueError, KeyError) as error:
             QMessageBox.warning(self.window, "Обновление", str(error))
+
+    def offer_flatpak(self, release):
+        if release is None:
+            QMessageBox.information(self.window, "Обновление", "Установлена актуальная версия.")
+            return
+        tag, url, digest, size = release
+        if QMessageBox.question(self.window, "Обновление", f"Обновить Flatpak до {tag}?") == QMessageBox.StandardButton.Yes:
+            self.submit(install_flatpak_update, url, digest, size, done=lambda _: QMessageBox.information(
+                self.window, "Обновление", "Flatpak обновлён. Перезапустите клиент."))
 
     def offer_appimage(self, path, release):
         if release is None:
