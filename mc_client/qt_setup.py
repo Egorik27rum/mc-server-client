@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QLabel,
     QLineEdit, QMessageBox, QPushButton, QSpinBox,
@@ -31,7 +32,32 @@ def check_remote(profile):
 class Setup(QDialog):
     def __init__(self, parent=None, profile=None):
         super().__init__(parent)
-        self.setStyleSheet(STYLE)
+        palette = self.palette()
+        for role, color in (
+            (QPalette.ColorRole.Base, "#0b111d"),
+            (QPalette.ColorRole.Button, "#182437"),
+            (QPalette.ColorRole.Text, "#e5edf7"),
+            (QPalette.ColorRole.ButtonText, "#e5edf7"),
+            (QPalette.ColorRole.Highlight, "#294361"),
+            (QPalette.ColorRole.HighlightedText, "#e5edf7"),
+            (QPalette.ColorRole.Link, "#6ccaff"),
+        ):
+            palette.setColor(role, QColor(color))
+        self.setPalette(palette)
+        self.setStyleSheet(STYLE + """
+QComboBox, QSpinBox {
+    background: #0b111d;
+    border: 1px solid #202e42;
+    border-radius: 4px;
+    padding: 5px 8px;
+}
+QComboBox:focus, QSpinBox:focus { border-color: #4a7896; }
+QComboBox QAbstractItemView {
+    background: #182437;
+    color: #e5edf7;
+    selection-background-color: #294361;
+}
+""")
         self.setWindowTitle("Настройка Minecraft Server Client")
         self.resize(650, 400)
         self.profile = None

@@ -83,7 +83,7 @@ jobs:
           $uninstall = Start-Process (Join-Path $installDir 'unins000.exe') `
             -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "Uninstall exited with $($uninstall.ExitCode)" }
-      - name: Verify upgrade from v1.1.0
+      - name: Verify upgrade from v1.2.2
         shell: pwsh
         run: |
           function Run-Installer($path, $extra = @()) {
@@ -93,17 +93,20 @@ jobs:
           }
           $dir = Join-Path $env:RUNNER_TEMP 'Legacy Minecraft Server Client'
           $previous = Join-Path $env:RUNNER_TEMP 'legacy-setup.exe'
-          Invoke-WebRequest 'https://github.com/Egorik27rum/mc-server-client/releases/download/v1.1.0/MinecraftServerClient-Setup-x64.exe' -OutFile $previous
+          Invoke-WebRequest 'https://github.com/Egorik27rum/mc-server-client/releases/download/v1.2.2/MinecraftServerClient-Setup-x64.exe' -OutFile $previous
           Run-Installer $previous @(('/DIR="{0}"' -f $dir))
           $settings = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/MinecraftServerClient"
           Set-Content (Join-Path $settings 'host.txt') 'upgrade-test-host'
           Set-Content (Join-Path $settings 'quick-commands.json') '["list"]'
+          $profile = '{"mode":"remote","directory":"/srv/minecraft","game":"play.example.net","host":"admin@server.example.net","port":2222}'
+          Set-Content (Join-Path $settings 'server.json') $profile
           Run-Installer ./dist/MinecraftServerClient-Setup-x64.exe
           $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MinecraftServerClientQt_is1'
-          if ($entry.'Inno Setup: App Path' -ne $dir -or $entry.DisplayVersion -eq '1.1.0') {
+          if ($entry.'Inno Setup: App Path' -ne $dir -or $entry.DisplayVersion -eq '1.2.2') {
             throw 'Upgrade failed to reuse the existing installation'
           }
           if ((Get-Content (Join-Path $settings 'host.txt')) -ne 'upgrade-test-host' -or
+              (Get-Content (Join-Path $settings 'server.json')) -ne $profile -or
               (Get-Content (Join-Path $settings 'quick-commands.json')) -ne '["list"]') {
             throw 'User settings changed during upgrade'
           }
