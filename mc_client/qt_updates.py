@@ -1,12 +1,16 @@
 """Qt controls for the Windows installer update."""
 
+import os
+from pathlib import Path
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMessageBox
 
-from .updates import download_setup, installed_client, latest_release
+from .updates import APPIMAGE, REPOSITORY, download_setup, installed_client, latest_release, linux_version, replace_appimage
 
 
 class UpdateCheck(QObject):
@@ -28,6 +32,15 @@ class UpdateCheck(QObject):
         self.timer.start()
 
     def check(self):
+        if sys.platform.startswith("linux"):
+            version = linux_version()
+            image = os.environ.get("APPIMAGE")
+            if version and image:
+                self.submit(latest_release, version, APPIMAGE,
+                            done=lambda release: self.offer_appimage(Path(image), release))
+            else:
+                QDesktopServices.openUrl(QUrl(f"https://github.com/{REPOSITORY}/releases/latest"))
+            return
         installation = installed_client()
         if installation is None:
             QMessageBox.information(self.window, "Обновление", "Откройте клиент, установленный официальным Setup.")
@@ -46,6 +59,15 @@ class UpdateCheck(QObject):
             done(future.result())
         except (OSError, ValueError, KeyError) as error:
             QMessageBox.warning(self.window, "Обновление", str(error))
+
+    def offer_appimage(self, path, release):
+        if release is None:
+            QMessageBox.information(self.window, "Обновление", "Установлена актуальная версия.")
+            return
+        tag, url, digest, size = release
+        if QMessageBox.question(self.window, "Обновление", f"Обновить AppImage до {tag}?") == QMessageBox.StandardButton.Yes:
+            self.submit(replace_appimage, path, url, digest, size, done=lambda _: QMessageBox.information(
+                self.window, "Обновление", "AppImage обновлён. Перезапустите клиент."))
 
     def offer(self, directory, release):
         if release is None:

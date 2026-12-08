@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 REPOSITORY = "Egorik27rum/mc-server-client"
+APPIMAGE = "MinecraftServerClient-x86_64.AppImage"
 ASSET = "MinecraftServerClient-Setup-x64.exe"
 API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 
@@ -37,15 +39,15 @@ def installed_client():
     return None
 
 
-def latest_release(current):
+def latest_release(current, asset_name=ASSET):
     with urlopen(Request(API, headers={"Accept": "application/vnd.github+json"}), timeout=15) as response:
         release = json.load(response)
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or version_tuple(tag) <= version_tuple(current):
         return None
-    url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{ASSET}"
+    url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{asset_name}"
     for asset in release["assets"]:
-        if asset["name"] == ASSET and asset["browser_download_url"] == url:
+        if asset["name"] == asset_name and asset["browser_download_url"] == url:
             digest = asset.get("digest") or ""
             if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and 0 < asset["size"] <= 256 * 1024 ** 2:
                 return tag, url, digest[7:], asset["size"]
@@ -61,14 +63,33 @@ def clear_downloads():
             pass
 
 
-def download_setup(url, expected, size):
+def linux_version():
+    try:
+        version = (Path(__file__).parent / "assets" / "version.txt").read_text(encoding="utf-8").strip()
+        version_tuple(version)
+        return version
+    except (OSError, ValueError):
+        return None
+
+
+def replace_appimage(path, url, expected, size):
+    pending = download_setup(url, expected, size, directory=path.parent, suffix=".AppImage")
+    try:
+        pending.chmod(path.stat().st_mode & 0o777)
+        os.replace(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def download_setup(url, expected, size, *, directory=None, suffix=".exe"):
     digest = hashlib.sha256()
-    directory = Path(tempfile.gettempdir()) / "MinecraftServerClientUpdates"
-    directory.mkdir(exist_ok=True)
+    if directory is None:
+        directory = Path(tempfile.gettempdir()) / "MinecraftServerClientUpdates"
+        directory.mkdir(exist_ok=True)
     path = None
     try:
         with urlopen(url, timeout=30) as source, tempfile.NamedTemporaryFile(
-                prefix="MinecraftServerClient-Update-", suffix=".exe", dir=directory, delete=False) as target:
+                prefix="MinecraftServerClient-Update-", suffix=suffix, dir=directory, delete=False) as target:
             path = Path(target.name)
             remaining = size
             while chunk := source.read(128 * 1024):

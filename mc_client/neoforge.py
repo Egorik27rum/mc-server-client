@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 from xml.etree import ElementTree
 
+from .host_tools import host_command
+
 MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge"
 VERSION = re.compile(r"21\.1\.\d+")
 
@@ -24,10 +26,10 @@ def versions():
 
 
 def java21():
-    java = shutil.which("java")
+    java = "java" if Path("/.flatpak-info").is_file() else shutil.which("java")
     if not java:
         raise RuntimeError("Установите Java 21 и добавьте java в PATH.")
-    probe = subprocess.run([java, "-version"], capture_output=True, timeout=10)
+    probe = subprocess.run(host_command(java, "-version"), capture_output=True, timeout=10)
     if probe.returncode or not re.search(rb'version "21(?:[."+\-])', probe.stderr + probe.stdout):
         raise RuntimeError("Для Minecraft 1.21.1 нужна Java 21 в PATH.")
     return java
@@ -47,7 +49,8 @@ def install(directory, version):
             with jar.open("wb") as target:
                 shutil.copyfileobj(source, target)
         result = subprocess.run(
-            [java, f"-Djava.io.tmpdir={staging}", "-jar", str(jar), "--installServer"],
+            host_command(java, f"-Djava.io.tmpdir={staging}", "-jar", str(jar),
+                         "--installServer", directory=staging),
             cwd=staging, capture_output=True, timeout=900,
         )
         args = staging / "libraries/net/neoforged/neoforge" / version
