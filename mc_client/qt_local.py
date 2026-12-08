@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QProcess
 from PySide6.QtWidgets import QMessageBox
 
+from .host_tools import host_command
 from .local_files import LocalFiles
 from .neoforge import java21, java_arguments
 
@@ -58,7 +59,8 @@ class LocalConnection(QObject):
         if action == "start":
             try:
                 self.decoder.reset()
-                self.process.start(java21(), java_arguments(self.root))
+                program, *args = host_command(java21(), *java_arguments(self.root), directory=self.root)
+                self.process.start(program, args)
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 QMessageBox.warning(self.window, "Запуск сервера", str(error))
         elif action in ("stop", "restart"):

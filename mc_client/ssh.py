@@ -11,6 +11,8 @@ import sys
 from threading import Event, Lock
 
 
+from .host_tools import host_command
+
 ACTIONS = {"status", "logs", "logs-live", "start", "stop", "restart", "command", "catalog", "suggest"}
 OPERATION_TIMEOUT = 150
 REQUEST_TIMEOUTS = {"status": 15, "catalog": 25, "suggest": 15}
@@ -83,7 +85,7 @@ class SshSession:
             if self.closed.is_set():
                 raise RuntimeError("SSH-соединение закрыто.")
             child = subprocess.Popen(
-                args, stdin=stdin, stdout=subprocess.PIPE,
+                host_command(*args), stdin=stdin, stdout=subprocess.PIPE,
                 stderr=stderr, creationflags=PROCESS_FLAGS,
             )
             self._children.add(child)
