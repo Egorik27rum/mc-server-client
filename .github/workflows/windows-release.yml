@@ -1,4 +1,4 @@
-name: Windows installer
+name: Client installers
 
 on:
   push:
@@ -65,22 +65,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bundled OpenSSH failed to run' }
 
           $demo = Start-Process (Join-Path $installDir 'MinecraftServerClientQt.exe') `
-            -ArgumentList '--demo' -PassThru
+            -PassThru
           try {
             for ($attempt = 0; $attempt -lt 30; $attempt++) {
               $demo.Refresh()
-              if ($demo.HasExited) { throw "Demo exited early with $($demo.ExitCode)" }
+              if ($demo.HasExited) { throw "First launch exited early with $($demo.ExitCode)" }
               if ($demo.MainWindowHandle -ne [IntPtr]::Zero) { break }
               Start-Sleep -Seconds 1
             }
-            if ($demo.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Demo window did not appear' }
+            if ($demo.MainWindowHandle -eq [IntPtr]::Zero) { throw 'First launch window did not appear' }
           } finally {
             if (!$demo.HasExited) { Stop-Process -Id $demo.Id }
           }
           $uninstall = Start-Process (Join-Path $installDir 'unins000.exe') `
             -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "Uninstall exited with $($uninstall.ExitCode)" }
-      - name: Verify upgrade from v1.0.0
+      - name: Verify upgrade from v1.1.0
         shell: pwsh
         run: |
           function Run-Installer($path, $extra = @()) {
@@ -90,14 +90,14 @@ jobs:
           }
           $dir = Join-Path $env:RUNNER_TEMP 'Legacy Minecraft Server Client'
           $previous = Join-Path $env:RUNNER_TEMP 'legacy-setup.exe'
-          Invoke-WebRequest 'https://github.com/Egorik27rum/mc-server-client/releases/download/v1.0.0/MinecraftServerClient-Setup-x64.exe' -OutFile $previous
+          Invoke-WebRequest 'https://github.com/Egorik27rum/mc-server-client/releases/download/v1.1.0/MinecraftServerClient-Setup-x64.exe' -OutFile $previous
           Run-Installer $previous @(('/DIR="{0}"' -f $dir))
           $settings = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/MinecraftServerClient"
           Set-Content (Join-Path $settings 'host.txt') 'upgrade-test-host'
           Set-Content (Join-Path $settings 'quick-commands.json') '["list"]'
           Run-Installer ./dist/MinecraftServerClient-Setup-x64.exe
           $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MinecraftServerClientQt_is1'
-          if ($entry.'Inno Setup: App Path' -ne $dir -or $entry.DisplayVersion -eq '1.0.0') {
+          if ($entry.'Inno Setup: App Path' -ne $dir -or $entry.DisplayVersion -eq '1.1.0') {
             throw 'Upgrade failed to reuse the existing installation'
           }
           if ((Get-Content (Join-Path $settings 'host.txt')) -ne 'upgrade-test-host' -or
@@ -108,7 +108,7 @@ jobs:
           $shell = New-Object -ComObject WScript.Shell
           foreach ($place in @('Programs', 'DesktopDirectory')) {
             $folder = [Environment]::GetFolderPath($place)
-            $links = @(Get-ChildItem -LiteralPath $folder -Filter 'Minecraft Server Client*.lnk')
+            $links = @(Get-ChildItem -LiteralPath $folder -Filter 'Minecraft Server Client.lnk')
             if ($links.Count -ne 1 -or $shell.CreateShortcut($links[0].FullName).TargetPath -ne $exe) {
               throw "Unexpected Minecraft Server Client shortcuts in $place"
             }
@@ -120,9 +120,49 @@ jobs:
           path: dist/MinecraftServerClient-Setup-x64.exe
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install -r requirements-qt.txt PyInstaller==6.22.3
+          python -m PyInstaller --onedir --name MinecraftServerClientQt \
+            --add-data mc_client/assets:mc_client/assets client_qt.py
+          mkdir package
+          cp -a dist/MinecraftServerClientQt package/client
+          cp packaging/install-linux.sh package/install.sh
+          chmod +x package/install.sh
+          tar -czf MinecraftServerClient-Linux-x86_64.tar.gz -C package .
+      - name: Verify user installation and upgrade
+        run: |
+          export HOME=$(mktemp -d)
+          unset XDG_DATA_HOME XDG_CONFIG_HOME
+          bash package/install.sh
+          export QT_QPA_PLATFORM=offscreen
+          app="$HOME/.local/share/MinecraftServerClient/current/MinecraftServerClientQt"
+          code=0
+          timeout 8s "$app" || code=$?
+          test "$code" = 124
+          mkdir -p "$HOME/.config/MinecraftServerClient"
+          echo test-host > "$HOME/.config/MinecraftServerClient/host.txt"
+          bash package/install.sh
+          test "$(cat "$HOME/.config/MinecraftServerClient/host.txt")" = test-host
+          code=0
+          timeout 8s "$app" --demo || code=$?
+          test "$code" = 124
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: MinecraftServerClient-Linux-x86_64.tar.gz
+          if-no-files-found: error
+
   publish:
     if: github.ref_type == 'tag'
-    needs: setup
+    needs: [setup, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -130,11 +170,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-setup-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" MinecraftServerClient-Setup-x64.exe \
+          gh release create "$GITHUB_REF_NAME" MinecraftServerClient-Setup-x64.exe MinecraftServerClient-Linux-x86_64.tar.gz \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Minecraft Server Client $GITHUB_REF_NAME" \
             --notes "Установщик Qt-клиента для Windows 10/11 x64. Включает Python, Qt и OpenSSH. Для подключения нужен настроенный SSH-доступ к серверу Termux."

@@ -151,7 +151,7 @@ class FileWorkspace(QObject):
     def open_path(self, path):
         if self.files is None or self.job is not None:
             return
-        host = self.files.session.host
+        host = getattr(self.files.session, "file_scope", self.files.session.host)
         existing = self.window.find_tab(path, host)
         if existing >= 0:
             self.window.tabs.setCurrentIndex(existing)
@@ -205,7 +205,7 @@ class FileWorkspace(QObject):
         self.window.update_editor_status()
 
     def can_save(self, page):
-        return bool(page and self.files and page.host == self.files.session.host and
+        return bool(page and self.files and page.host == getattr(self.files.session, "file_scope", self.files.session.host) and
                     hasattr(page, "snapshot") and page.editor.document().isModified())
 
     def save(self):
@@ -246,7 +246,7 @@ class FileWorkspace(QObject):
 
     def resolve(self, page):
         if (self.job is not None or self.files is None or page.conflict is None
-                or page.host != self.files.session.host):
+                or page.host != getattr(self.files.session, "file_scope", self.files.session.host)):
             return
         shown_conflict = page.conflict
         snapshot = shown_conflict.snapshot
@@ -339,7 +339,7 @@ class FileWorkspace(QObject):
         self.window.save.setEnabled(self.can_save(page) and not pending)
         if page and page.resolve_button:
             page.resolve_button.setEnabled(bool(page.conflict and self.files and not pending
-                                               and page.host == self.files.session.host))
+                                               and page.host == getattr(self.files.session, "file_scope", self.files.session.host)))
 
     def saving_page(self, page):
         return self.job is not None and self.job[-1] is page

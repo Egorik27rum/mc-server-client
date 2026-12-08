@@ -5,6 +5,7 @@ from io import TextIOWrapper
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from threading import Event, Lock
@@ -43,16 +44,37 @@ def ssh_options(host):
 
 
 class SshSession:
-    def __init__(self, host):
+    def __init__(self, host, *, port=None, directory=None, identity=None):
         validate_host(host)
         self.host = host
+        self.port = port
+        self.directory = directory
+        self.identity = identity
         self.closed = Event()
         self._lock = Lock()
         self._children = set()
 
+    @property
+    def file_scope(self):
+        if self.directory is None:
+            return self.host
+        return f"{self.host} · {self.port or 22} · {self.directory}"
+
+    def options(self):
+        args = ssh_options(self.host)
+        if self.port is not None:
+            args += ["-p", str(self.port)]
+        if self.identity:
+            args += ["-i", self.identity, "-o", "IdentitiesOnly=yes"]
+        return args
+
     @contextmanager
     def _open(self, action, *, stdin, stderr):
-        with self.open_process(ssh_args(self.host, action), stdin=stdin, stderr=stderr) as child:
+        args = ssh_args(self.host, action)
+        if self.directory is not None:
+            script = shlex.quote(self.directory.rstrip("/") + "/serverctl.sh")
+            args = self.options() + [self.host, f"bash {script} {action}"]
+        with self.open_process(args, stdin=stdin, stderr=stderr) as child:
             yield child
 
     @contextmanager

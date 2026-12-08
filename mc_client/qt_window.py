@@ -100,7 +100,7 @@ class FileTree(QTreeWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, host, *, demo=False, conflict=False):
+    def __init__(self, host, *, demo=False, conflict=False, profile=None):
         super().__init__()
         self.demo = demo
         self.conflict = conflict
@@ -149,7 +149,7 @@ class MainWindow(QMainWindow):
             from .qt_files import FileWorkspace
 
             self.files = FileWorkspace(self)
-            self.connection = Connection(self, host)
+            self.connection = Connection(self, host, profile=profile)
         self.install_shortcuts()
         self.apply_width(self.width())
 

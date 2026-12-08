@@ -87,7 +87,8 @@ class ProcessChannel:
 
 @contextmanager
 def open_sftp(session, *, timeout_seconds=REQUEST_TIMEOUT):
-    args = ssh_options(session.host) + ["-s", session.host, "sftp"]
+    options = session.options() if hasattr(session, "options") else ssh_options(session.host)
+    args = options + ["-s", session.host, "sftp"]
     with TemporaryFile() as errors:
         with session.open_process(args, stdin=subprocess.PIPE, stderr=errors) as child:
             expired = False
@@ -354,15 +355,14 @@ class ServerFiles:
             raise ValueError("Размер текстового файла превышает 2 МиБ.")
         return Snapshot(data, attrs.st_mode)
 
-    @staticmethod
-    def remote_path(sftp, path, *, directory=False):
+    def remote_path(self, sftp, path, *, directory=False):
         parts = path.split("/") if path else []
         if any(part in ("", ".", "..") or "\\" in part or "\0" in part
                or part.startswith(".mc-client-") for part in parts):
             raise ValueError("Недопустимый путь к файлу сервера.")
         if not directory and not parts:
             raise ValueError("Выберите файл сервера.")
-        remote = posixpath.join(sftp.normalize("."), "mc-server")
+        remote = getattr(self.session, "directory", None) or posixpath.join(sftp.normalize("."), "mc-server")
         parents = parts if directory else parts[:-1]
         for part in ["", *parents]:
             remote = posixpath.join(remote, part) if part else remote

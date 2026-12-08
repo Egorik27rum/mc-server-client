@@ -42,10 +42,11 @@ STATES = {
 
 
 class Connection(QObject):
-    def __init__(self, window, host):
+    def __init__(self, window, host, *, profile=None):
         super().__init__(window)
         self.window = window
         self.host = host
+        self.profile = profile
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ssh")
         self.session = None
         self.console = None
@@ -82,6 +83,14 @@ class Connection(QObject):
             self.set_status("Отключено", "#829ab7")
             self.update_controls()
             return
+        if self.profile:
+            from .qt_setup import Setup
+            dialog = Setup(self.window, self.profile)
+            dialog.mode.model().item(0).setEnabled(False)
+            if dialog.exec():
+                self.profile = dialog.profile
+                self.connect_host(self.profile.host, remember=False)
+            return
         host, accepted = QInputDialog.getText(self.window, "Подключение OpenSSH",
                                               "Алиас OpenSSH или пользователь@хост", text=self.host)
         if accepted:
@@ -90,7 +99,9 @@ class Connection(QObject):
     def connect_host(self, host, *, remember):
         host = host.strip()
         try:
-            session = SshSession(host)
+            session = (SshSession(host, port=self.profile.port, directory=self.profile.directory,
+                                  identity=self.profile.identity)
+                       if self.profile else SshSession(host))
         except ValueError as error:
             self.notice(str(error), "#f48771")
             self.update_controls()
@@ -147,7 +158,11 @@ class Connection(QObject):
         badge = self.window.ssh_status
         badge.setText(f"●  SSH · {state}")
         badge.setStyleSheet(f"color: {color}")
-        badge.setToolTip(self.host)
+        if self.profile:
+            badge.setText(f"{badge.text()} · Minecraft {self.profile.game}")
+            badge.setToolTip(f"SSH {self.host}:{self.profile.port} · {self.profile.directory}")
+        else:
+            badge.setToolTip(self.host)
 
     def update_controls(self):
         window = self.window

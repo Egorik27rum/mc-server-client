@@ -34,6 +34,7 @@ Type: files; Name: "{autoprograms}\Minecraft Server Client (Demo).lnk"
 
 [Icons]
 Name: "{autoprograms}\Minecraft Server Client"; Filename: "{app}\MinecraftServerClientQt.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\Minecraft Server Client Setup"; Filename: "{app}\MinecraftServerClientQt.exe"; Parameters: "--setup"
 Name: "{autodesktop}\Minecraft Server Client"; Filename: "{app}\MinecraftServerClientQt.exe"; WorkingDir: "{app}"
 
 [Run]
