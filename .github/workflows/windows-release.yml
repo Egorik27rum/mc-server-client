@@ -131,7 +131,9 @@ jobs:
       - name: Install Linux desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 xvfb xauth
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-keysyms1 libxcb-image0 libxcb-render-util0 libxcb-xinerama0 \
+            libxcb-xinput0 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libx11-xcb1 libfontconfig1 libdbus-1-3 xvfb xauth
       - run: |
           python -m pip install -r requirements-qt.txt PyInstaller==6.22.3
           python -m PyInstaller --onedir --name MinecraftServerClientQt \
@@ -148,6 +150,7 @@ jobs:
           bash package/install.sh
           export QT_QPA_PLATFORM=xcb
           app="$HOME/.local/share/MinecraftServerClient/current/MinecraftServerClientQt"
+          export QT_DEBUG_PLUGINS=1
           code=0
           timeout 8s xvfb-run -a "$app" || code=$?
           test "$code" = 124
@@ -158,6 +161,20 @@ jobs:
           code=0
           timeout 8s xvfb-run -a "$app" --demo || code=$?
           test "$code" = 124
+      - name: Verify Debian 12 package launch
+        run: |
+          docker run --rm -v "$PWD/package:/package:ro" debian:12-slim bash -ec '
+            apt-get update -qq
+            apt-get install -y -qq libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 \
+              libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 libxcb-xinerama0 \
+              libxcb-xinput0 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libx11-xcb1 \
+              libfontconfig1 libdbus-1-3 fonts-dejavu-core xvfb xauth
+            bash /package/install.sh
+            export QT_DEBUG_PLUGINS=1 QT_QPA_PLATFORM=xcb
+            code=0
+            timeout 8s xvfb-run -a "$HOME/.local/share/MinecraftServerClient/current/MinecraftServerClientQt" || code=$?
+            test "$code" = 124
+          '
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
