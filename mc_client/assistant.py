@@ -8,6 +8,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
+from .host_tools import host_command
+
 READ = {"status", "logs", "list", "read"}
 WRITE = {"start", "stop", "restart", "command", "save"}
 CONFIGS = {"server.properties", "whitelist.json", "ops.json", "banned-ips.json",
@@ -48,6 +50,8 @@ def validate(action, argument, content):
 
 
 def executable(name):
+    if Path("/.flatpak-info").is_file():
+        return [name]
     native = shutil.which(name + ".exe" if os.name == "nt" else name)
     if native:
         return [native]
@@ -95,7 +99,10 @@ def ask(provider, key, model, history, cancel):
 
 
 def cli(provider, prompt, cancel):
-    with TemporaryDirectory(prefix="mc-assistant-") as directory:
+    cache = os.environ.get("XDG_CACHE_HOME") if Path("/.flatpak-info").is_file() else None
+    if cache:
+        Path(cache).mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="mc-assistant-", dir=cache) as directory:
         schema = json.dumps(SCHEMA)
         if provider == "codex":
             path = Path(directory) / "schema.json"
@@ -116,6 +123,7 @@ def cli(provider, prompt, cancel):
             ]
         else:
             raise ValueError("Для приложения Codex выберите установленный Codex CLI.")
+        args = host_command(*args, directory=directory)
         with subprocess.Popen(args, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
