@@ -42,8 +42,8 @@ jobs:
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) {
-            choco install innosetup --yes --no-progress
+          if (!(Test-Path $iscc) -or [version](Get-Item $iscc).VersionInfo.FileVersion -lt [version]'6.6.0') {
+            choco upgrade innosetup --yes --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
           }
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') {
@@ -51,6 +51,9 @@ jobs:
           } else {
             '0.0.0'
           }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          & .venv-qt/Scripts/python.exe installer/wizard_images.py
+          if ($LASTEXITCODE -ne 0) { throw 'Setup artwork generation failed' }
           & $iscc "/DAppVersion=$version" installer/setup.iss
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
       - name: Verify installation and launch

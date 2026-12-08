@@ -29,21 +29,23 @@ def main():
     app = QApplication(sys.argv[:1])
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "mc_client" / "assets" / "app.ico")))
     from mc_client.profile import load_profile
-    from mc_client.qt_setup import LocalServer, Setup
+    from mc_client.qt_setup import Setup
 
     demo = args.demo or args.demo_conflict
     profile = None if args.host or demo else load_profile()
     if not demo and (args.setup or (not args.host and profile is None and not settings_path().is_file())):
-        setup = Setup(profile=profile)
-        if not setup.exec():
+        backdrop = MainWindow(None)
+        backdrop.show()
+        setup = Setup(backdrop, profile=profile)
+        accepted = setup.exec()
+        backdrop.close()
+        if not accepted:
             return 0
         profile = setup.profile
 
-    if profile and profile.mode == "local":
-        window = LocalServer(profile)
-    else:
-        window = MainWindow(args.host or (profile.host if profile else load_host()), demo=demo,
-                            conflict=args.demo_conflict, profile=profile)
+    window = MainWindow(args.host if args.host and not args.setup else
+                        (profile.host if profile else load_host()), demo=demo,
+                        conflict=args.demo_conflict, profile=profile)
     if installed_client():
         from PySide6.QtCore import QTimer
 

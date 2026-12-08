@@ -1,4 +1,4 @@
-#ifndef AppVersion
+﻿#ifndef AppVersion
   #error AppVersion must be passed to ISCC
 #endif
 
@@ -20,7 +20,13 @@ OutputDir=..\dist
 OutputBaseFilename=MinecraftServerClient-Setup-x64
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dark includetitlebar
+WizardBackColor=#0e1524
+WizardImageBackColor=#142139
+WizardSmallImageBackColor=#0e1524
+WizardImageFile=..\dist\setup-sidebar.bmp
+WizardSmallImageFile=..\dist\setup-header.bmp
+DisableWelcomePage=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -39,3 +45,9 @@ Name: "{autodesktop}\Minecraft Server Client"; Filename: "{app}\MinecraftServerC
 
 [Run]
 Filename: "{app}\MinecraftServerClientQt.exe"; Description: "{cm:LaunchProgram,Minecraft Server Client}"; Flags: nowait postinstall skipifsilent
+
+[Messages]
+english.WelcomeLabel1=Minecraft Server Client
+english.WelcomeLabel2=Install or update the client for managing a local or remote Minecraft server.%n%nYour saved server settings are kept.
+russian.WelcomeLabel1=Minecraft Server Client
+russian.WelcomeLabel2=Установка и обновление клиента для управления локальным или удалённым сервером Minecraft.%n%nНастройки сервера сохраняются.

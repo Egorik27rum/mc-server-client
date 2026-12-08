@@ -34,12 +34,12 @@ class FileWorkspace(QObject):
         self.window.save.clicked.connect(self.save)
         self.update_controls()
 
-    def attach(self, session):
+    def attach(self, session, *, files=None):
         if self.job is not None:
             self.job[0].cancel()
             self.job = None
         self.window.copied_remote_file = None
-        self.files = ServerFiles(session) if session else None
+        self.files = files if files is not None else ServerFiles(session) if session else None
         self.root_loaded = False
         self.window.tree.clear()
         if session:
@@ -105,7 +105,7 @@ class FileWorkspace(QObject):
         tree = self.window.tree
         with QSignalBlocker(tree):
             tree.clear()
-            root = self.make_item(tree, "mc-server", "", True)
+            root = self.make_item(tree, getattr(self.files, "name", "mc-server"), "", True)
             self.fill_directory(root, entries)
             root.setExpanded(True)
         self.root_loaded = True
@@ -323,7 +323,8 @@ class FileWorkspace(QObject):
         self.update_controls()
 
     def set_status(self, state, details=""):
-        self.window.transfer.setText("●  SFTP · " + state)
+        transport = getattr(self.files, "transport", "SFTP")
+        self.window.transfer.setText(f"●  {transport} · {state}")
         self.window.transfer.setToolTip(details)
         color = {"Ошибка": "#f48771", "Конфликт версий": "#f3bc61", "Отключено": "#829ab7"}
         self.window.transfer.setStyleSheet("color: " + color.get(state, "#55e5ca"))

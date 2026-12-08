@@ -2,18 +2,18 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import subprocess
 
-from PySide6.QtCore import QProcess, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+    QLineEdit, QMessageBox, QPushButton, QSpinBox,
 )
 
-from .neoforge import install, java21, java_arguments, versions
+from .neoforge import install, versions
 from .profile import Profile, game_address, save_profile
 from .sftp_files import ServerFiles
 from .ssh import SshSession
+from .qt_style import STYLE
 
 
 def check_remote(profile):
@@ -31,6 +31,7 @@ def check_remote(profile):
 class Setup(QDialog):
     def __init__(self, parent=None, profile=None):
         super().__init__(parent)
+        self.setStyleSheet(STYLE)
         self.setWindowTitle("Настройка Minecraft Server Client")
         self.resize(650, 400)
         self.profile = None
@@ -170,63 +171,3 @@ class Setup(QDialog):
         save_profile(profile)
         self.profile = profile
         self.accept()
-
-
-class LocalServer(QDialog):
-    def __init__(self, profile):
-        super().__init__()
-        self.setWindowTitle("Minecraft Server Client · локальный сервер")
-        self.resize(800, 560)
-        self.root = Path(profile.directory)
-        form = QFormLayout(self)
-        address = QLineEdit(profile.game, readOnly=True)
-        form.addRow("Адрес Minecraft на этом компьютере", address)
-        form.addRow("Каталог", QLabel(str(self.root)))
-        self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=5000)
-        form.addRow(self.log)
-        self.command = QLineEdit(placeholderText="Команда Minecraft")
-        self.command.returnPressed.connect(self.send)
-        form.addRow(self.command)
-        self.start = QPushButton("Запустить")
-        self.start.clicked.connect(self.launch)
-        form.addRow(self.start)
-        self.stop = QPushButton("Остановить")
-        self.stop.clicked.connect(self.stop_server)
-        form.addRow(self.stop)
-        self.process = QProcess(self)
-        self.process.setWorkingDirectory(str(self.root))
-        self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self.process.readyReadStandardOutput.connect(self.read_log)
-        self.process.stateChanged.connect(self.update_controls)
-        self.process.errorOccurred.connect(lambda _: self.log.appendPlainText(self.process.errorString()))
-        self.update_controls()
-
-    def update_controls(self):
-        running = self.process.state() != QProcess.ProcessState.NotRunning
-        self.start.setEnabled(not running)
-        self.stop.setEnabled(running)
-        self.command.setEnabled(running)
-
-    def launch(self):
-        try:
-            self.process.start(java21(), java_arguments(self.root))
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            QMessageBox.warning(self, "Запуск сервера", str(error))
-
-    def read_log(self):
-        self.log.moveCursor(self.log.textCursor().MoveOperation.End)
-        self.log.insertPlainText(bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace"))
-
-    def send(self):
-        self.process.write((self.command.text().removeprefix("/") + "\n").encode())
-        self.command.clear()
-
-    def stop_server(self):
-        self.process.write(b"stop\n")
-
-    def reject(self):
-        if self.process.state() != QProcess.ProcessState.NotRunning:
-            self.stop_server()
-            QMessageBox.information(self, "Minecraft", "Сервер сохраняет мир. Закройте окно после остановки.")
-            return
-        super().reject()

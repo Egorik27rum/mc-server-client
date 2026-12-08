@@ -149,7 +149,17 @@ class MainWindow(QMainWindow):
             from .qt_files import FileWorkspace
 
             self.files = FileWorkspace(self)
-            self.connection = Connection(self, host, profile=profile)
+            if profile and profile.mode == "local":
+                from .qt_local import LocalConnection
+                self.connection = LocalConnection(self, profile)
+            elif host:
+                self.connection = Connection(self, host, profile=profile)
+            else:
+                self.connection_button.hide()
+                self.send.setEnabled(False)
+                self.command.setEnabled(False)
+                for control in self.server_buttons.values():
+                    control.setEnabled(False)
         self.install_shortcuts()
         self.apply_width(self.width())
 
@@ -470,6 +480,8 @@ class MainWindow(QMainWindow):
             self.tabs.widget(index).minimap.setVisible(width >= 1150)
 
     def can_close(self):
+        if hasattr(self.connection, "can_close") and not self.connection.can_close():
+            return False
         if self.update_check.job is not None:
             return False
         if self.files is not None:
