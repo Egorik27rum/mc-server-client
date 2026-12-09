@@ -49,6 +49,24 @@ def validate(action, argument, content):
             raise ValueError("Эта команда Minecraft недоступна ассистенту.")
 
 
+def windows_codex():
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return None
+    directory = Path(local) / "OpenAI" / "Codex" / "bin"
+    candidates = []
+    for path in directory.glob("*/codex.exe"):
+        try:
+            if path.is_file():
+                candidates.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            continue
+    direct = directory / "codex.exe"
+    if direct.is_file():
+        return str(direct)
+    return str(max(candidates)[1]) if candidates else None
+
+
 def executable(name, override=""):
     flatpak = Path("/.flatpak-info").is_file()
     if override:
@@ -60,6 +78,10 @@ def executable(name, override=""):
         return [str(path)]
     if flatpak:
         return [name]
+    if name == "codex" and os.name == "nt":
+        desktop = windows_codex()
+        if desktop:
+            return [desktop]
     native = shutil.which(name + ".exe" if os.name == "nt" else name)
     if native:
         return [native]

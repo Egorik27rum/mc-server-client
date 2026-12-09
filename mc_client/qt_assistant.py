@@ -109,7 +109,7 @@ class Assistant(QWidget):
         dialog.setWindowTitle("Подключение Codex")
         layout = QFormLayout(dialog)
         connection = QComboBox()
-        connection.addItem("Установленный Codex CLI", "cli")
+        connection.addItem("Установленный Codex", "cli")
         connection.addItem("OpenAI API · ключ", "api")
         previous = self.settings.value("codexConnection", "cli")
         connection.setCurrentIndex(1 if previous == "api" else 0)
@@ -117,7 +117,7 @@ class Assistant(QWidget):
         cli_fields = QWidget(dialog)
         cli_layout = QFormLayout(cli_fields)
         executable = QLineEdit(self.settings.value("codexExecutable", ""))
-        executable.setPlaceholderText("Поиск Codex в PATH")
+        executable.setPlaceholderText("Автоматический поиск Codex")
         browse = QPushButton("Обзор…")
 
         def choose_executable():
@@ -127,7 +127,7 @@ class Assistant(QWidget):
 
         browse.clicked.connect(choose_executable)
         cli_layout.addRow(executable, browse)
-        cli_note = QLabel("Войдите через codex login в терминале.")
+        cli_note = QLabel("В Windows используется также Codex из установленного приложения.")
         cli_layout.addRow(cli_note)
         layout.addRow(cli_fields)
         api_fields = QWidget(dialog)
