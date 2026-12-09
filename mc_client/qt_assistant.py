@@ -123,6 +123,8 @@ class Assistant(QWidget):
         # echoes, arbitrary config/log text, URLs and provider internals can
         # contain secrets in formats no generic scrubber can recognize.
         statuses = {"running", "stopped", "Running", "NotRunning", "Starting"}
+        if output == "command sent":
+            return "command sent"
         if output in statuses:
             return f"Состояние Minecraft · {output}"
         safe = []
@@ -468,7 +470,7 @@ class Assistant(QWidget):
             return
         connection, session, files = scope
         labels = {"status": "Состояние сервера", "logs": "Журнал Minecraft", "read": "Чтение файла",
-                  "list": "Список файлов", "save": "Сохранение файла", "command": "Команда Minecraft",
+                  "list": "Список файлов", "save": "Сохранение файла", "command": f"/{argument.split(' ', 1)[0]}" if action == "command" else "Команда Minecraft",
                   "start": "Запуск сервера", "stop": "Остановка сервера", "restart": "Перезапуск сервера"}
         if action == "logs" and (session is not None or files is not None):
             self.start_operation(labels[action], "console")
