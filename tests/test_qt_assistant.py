@@ -1,11 +1,13 @@
 import os
 import unittest
 from concurrent.futures import Future
+from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from mc_client.qt_window import MainWindow
@@ -25,6 +27,27 @@ class AssistantTest(unittest.TestCase):
             self.window.close_tab(0)
         self.window.toggle_console()
         self.app.processEvents()
+
+    def test_migrates_provider_without_losing_model(self):
+        for old_provider, provider, connection in (
+            ("app", "codex", "cli"), ("codex", "codex", "cli"),
+            ("api", "codex", "api"), ("claude", "claude", "cli"),
+        ):
+            with self.subTest(old_provider=old_provider), TemporaryDirectory() as directory:
+                settings = QSettings(os.path.join(directory, "assistant.ini"), QSettings.Format.IniFormat)
+                settings.setValue("provider", old_provider)
+                settings.setValue("model", "existing-model")
+                with patch("mc_client.qt_assistant.QSettings", return_value=settings):
+                    window = MainWindow(None, demo=True)
+                try:
+                    panel = window.assistant
+                    self.assertEqual(panel.provider.count(), 2)
+                    self.assertEqual(panel.provider.currentData(), provider)
+                    self.assertEqual(settings.value("codexConnection", "cli"), connection)
+                    self.assertEqual(settings.value("model"), "existing-model")
+                finally:
+                    window.close()
+                    settings.sync()
 
     def test_visibility_transitions(self):
         self.assertTrue(self.panel.isVisible())
