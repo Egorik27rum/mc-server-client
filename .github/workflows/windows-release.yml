@@ -220,12 +220,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_REF_NAME" = v1.3.0 ]; then
-            notes="Единый провайдер Codex с подключением через установленный CLI или OpenAI API. Обновлены фон ассистента и полупрозрачное многострочное поле ввода. Windows Setup, AppImage и Flatpak для x86-64."
-          else
-            notes="Windows Setup, Linux AppImage и Flatpak для x86-64."
-          fi
           gh release create "$GITHUB_REF_NAME" MinecraftServerClient-Setup-x64.exe MinecraftServerClient-Linux-x86_64.tar.gz MinecraftServerClient-x86_64.AppImage MinecraftServerClient-x86_64.flatpak \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Minecraft Server Client $GITHUB_REF_NAME" \
-            --notes "Windows Setup, Linux AppImage Рё Flatpak РґР»СЏ x86-64."
+            --generate-notes --notes "Windows Setup, Linux AppImage and Flatpak for x86-64."
