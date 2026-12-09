@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .assistant import READ, WRITE, ask, permission, valid_model_id, validate
-from .assistant_web import DOWNLOAD_LIMIT, fetch, read_page, target
+from .assistant_web import DOWNLOAD_LIMIT, fetch, read_page, search_web, target
 from .qt_assistant_activity import AssistantActivity
 from .qt_assistant_skills import SkillSelection
 from .qt_editor import paint_background_dots
@@ -40,6 +40,7 @@ class Assistant(QWidget):
         self.skills = SkillSelection(self.settings)
         self.download_path = None
         self.history = []
+        self.web_requests = set()
         self.snapshots = {}
         self.scope = None
         self.job = None
@@ -94,9 +95,6 @@ class Assistant(QWidget):
         self.message.submitted.connect(self.submit)
         group.addWidget(self.message)
         bottom = QHBoxLayout()
-        internet = QPushButton("Интернет")
-        internet.clicked.connect(self.open_internet)
-        bottom.addWidget(internet)
         bottom.addStretch()
         self.send = QPushButton("Отправить")
         self.send.setObjectName("send")
@@ -144,54 +142,22 @@ class Assistant(QWidget):
                 return any(url in (link, link.rstrip(".,;:!?)]}")) for link in links)
         return False
 
-    def open_internet(self):
-        if self.job:
+    def start_download(self, url, flag):
+        path, _ = QFileDialog.getSaveFileName(self, "Скачать файл (до 8 МиБ)", "download")
+        if (not path or flag.is_set() or self.scope != self.current_scope() or not self.isVisible()
+                or permission(self.mode.currentData(), "web_download") == "deny"):
             return
-        scope = self.current_scope()
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Интернет")
-        form = QFormLayout(dialog)
-        address = QLineEdit(placeholderText="https://…")
-        address.setMaxLength(2048)
-        form.addRow("Публичный HTTPS-адрес", address)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        read = buttons.addButton("Прочитать", QDialogButtonBox.ButtonRole.AcceptRole)
-        download = buttons.addButton("Скачать…", QDialogButtonBox.ButtonRole.ActionRole)
-        download.setEnabled(permission(self.mode.currentData(), "web_download") != "deny")
-        read.clicked.connect(dialog.accept)
-        download.clicked.connect(lambda: dialog.done(2))
-        buttons.rejected.connect(dialog.reject)
-        form.addRow(buttons)
-        choice = dialog.exec()
-        if not choice or self.job or scope != self.current_scope() or not self.isVisible():
-            return
-        url = address.text().strip()
-        try:
-            target(url)
-        except ValueError:
-            self.post("tool", "Введите корректный публичный HTTPS-адрес.")
-            return
-        if self.scope != scope:
-            self.reset()
-            self.scope = scope
-        if choice == 2:
-            decision = permission(self.mode.currentData(), "web_download")
-            if decision == "deny":
-                return
-            path, _ = QFileDialog.getSaveFileName(self, "Скачать файл (до 8 МиБ)", "download")
-            if (not path or self.job or scope != self.current_scope() or not self.isVisible()
-                    or decision != permission(self.mode.currentData(), "web_download")):
-                return
-            self.download_path = Path(path)
-            flag = Event()
-            self.start_operation("Скачивание", "file")
-            self.set_job(self.executor.submit(fetch, url, DOWNLOAD_LIMIT, flag), flag, "download")
-        else:
-            self.start_web_read(url, Event())
+        self.download_path = Path(path)
+        self.start_operation("Скачивание", "file")
+        self.set_job(self.executor.submit(fetch, url, DOWNLOAD_LIMIT, flag), flag, "download")
 
     def start_web_read(self, url, flag):
         self.start_operation("Чтение публичной страницы", "web")
         self.set_job(self.executor.submit(read_page, url, flag), flag, "web")
+
+    def start_web_search(self, query, flag):
+        self.start_operation("Поиск в интернете", "web")
+        self.set_job(self.executor.submit(search_web, query, flag), flag, "search")
 
     def complete_download(self, data):
         path = self.download_path
@@ -332,19 +298,20 @@ class Assistant(QWidget):
         if self.job:
             self.job[1].set()
         self.history.clear()
+        self.web_requests.clear()
         self.snapshots.clear()
         self.transcript.clear()
         self.activity.clear()
         self.operation = None
         self.download_path = None
 
-    def post(self, role, content):
+    def post(self, role, content, *, preview=None):
         if self.key:
             content = content.replace(self.key, "[скрыто]")
         self.history.append({"role": role, "content": content})
         self.history = self.history[-12:]
         title = {"user": "Вы", "assistant": "Ассистент", "tool": "Клиент"}[role]
-        self.transcript.appendPlainText(f"{title} · {content}")
+        self.transcript.appendPlainText(f"{title} · {content if preview is None else preview}")
 
     def submit(self):
         message = self.message.toPlainText().strip()
@@ -353,27 +320,35 @@ class Assistant(QWidget):
         if self.scope != self.current_scope():
             self.reset()
             self.scope = self.current_scope()
+        self.web_requests.clear()
         self.post("user", message)
         self.message.clear()
-        flag = Event()
+        self.ask_provider(Event())
+
+    def ask_provider(self, flag):
+        if flag.is_set() or self.scope != self.current_scope() or not self.isVisible():
+            return
         provider = self.provider.currentData()
         if provider == "codex" and self.settings.value("codexConnection", "cli") == "api":
             provider = "api"
         skills = self.skills.instructions()
         self.start_operation("Запрос к провайдеру", "request")
+        history = self.history.copy()
+        if len(self.web_requests) >= 5:
+            history.append({"role": "tool", "content": "Web budget exhausted. Answer from available sources."})
         future = self.executor.submit(ask, provider, self.key,
                                       self.model_selection(provider),
-                                      self.history.copy(), flag,
+                                      history, flag,
                                       codex_path=self.settings.value("codexExecutable", ""), skills=skills)
         self.set_job(future, flag, "provider")
 
     def set_job(self, future, flag, kind):
         self.job = (future, flag, kind)
         self.send.setEnabled(False)
-        self.cancel.setEnabled(kind in {"provider", "web", "download"})
+        self.cancel.setEnabled(kind in {"provider", "web", "search", "download"})
 
     def cancel_request(self):
-        if self.job and self.job[2] in {"provider", "web", "download"} and not self.job[1].is_set():
+        if self.job and self.job[2] in {"provider", "web", "search", "download"} and not self.job[1].is_set():
             future, flag, _ = self.job
             flag.set()
             future.cancel()
@@ -401,8 +376,10 @@ class Assistant(QWidget):
             if kind == "download":
                 self.download_path = None
             # Provider errors can contain credential material in exception details.
-            if kind in {"web", "download"}:
+            if kind in {"web", "search", "download"}:
                 self.post("tool", "Не удалось получить публичный HTTPS-ответ.")
+                if kind != "download":
+                    self.ask_provider(flag)
             elif kind == "provider" and type(error) is not ValueError:
                 self.post("tool", "Провайдер вернул некорректный ответ.")
             else:
@@ -410,9 +387,11 @@ class Assistant(QWidget):
             return
         except Exception:
             self.finish_operation("error", "Операция завершилась ошибкой.")
-            if kind in {"web", "download"}:
+            if kind in {"web", "search", "download"}:
                 self.download_path = None
                 self.post("tool", "Не удалось получить публичный HTTPS-ответ.")
+                if kind != "download":
+                    self.ask_provider(flag)
                 return
             self.post("tool", "Ошибка запроса. Проверьте подключение, вход и настройки провайдера."
                       if kind == "provider" else "Операция сервера не выполнена.")
@@ -420,7 +399,12 @@ class Assistant(QWidget):
         if kind == "web":
             host, body = result
             self.finish_operation("done", f"Получено символов · {len(body)}")
-            self.post("tool", f"Публичный источник {host}\n{body}")
+            self.post("tool", f"Публичный источник {host}\n{body}", preview=f"Прочитан источник {host}.")
+            self.ask_provider(flag)
+        elif kind == "search":
+            self.finish_operation("done", "Поиск завершён.")
+            self.post("tool", result, preview="Результаты поиска получены.")
+            self.ask_provider(flag)
         elif kind == "download":
             self.complete_download(result[2])
         elif kind == "provider":
@@ -436,10 +420,10 @@ class Assistant(QWidget):
 
     def apply_result(self, result, flag):
         action, argument, content = (result[name] for name in ("action", "argument", "text"))
-        if action in {"none", "web_download"}:
+        if action == "none":
             return
         mode = self.mode.currentData()
-        decision = permission(mode, action)
+        decision = permission("read-only" if self.web_requests else mode, action)
         if decision == "deny":
             self.activity.summary("Действие заблокировано правилами доступа.")
             self.post("tool", "Действие заблокировано правилами доступа.")
@@ -462,11 +446,32 @@ class Assistant(QWidget):
         except ValueError as error:
             self.post("tool", str(error))
             return
-        if action == "web_read":
-            if self.user_web_url(argument):
-                self.start_web_read(argument, flag)
+        if action in {"web_read", "web_search"}:
+            if len(self.web_requests) >= 5 or (action, argument) in self.web_requests:
+                self.post("tool", "Поиск завершён. Используйте уже полученные источники.")
+                return
+            if action == "web_read":
+                try:
+                    target(argument)
+                except ValueError:
+                    self.post("tool", "Для чтения нужен публичный HTTPS-адрес.")
+                    return
+            self.web_requests.add((action, argument))
+            if action == "web_search":
+                self.start_web_search(argument, flag)
             else:
-                self.activity.summary("Адрес должен быть указан в сообщении пользователя.")
+                self.start_web_read(argument, flag)
+            return
+        if action == "web_download":
+            if self.user_web_url(argument):
+                try:
+                    target(argument)
+                except ValueError:
+                    self.post("tool", "Для скачивания нужен публичный HTTPS-адрес.")
+                else:
+                    self.start_download(argument, flag)
+            else:
+                self.post("tool", "Укажите точную ссылку для скачивания в сообщении.")
             return
         connection, session, files = scope
         labels = {"status": "Состояние сервера", "logs": "Журнал Minecraft", "read": "Чтение файла",
