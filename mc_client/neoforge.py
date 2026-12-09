@@ -4,8 +4,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from urllib.error import URLError
 from urllib.request import urlopen
 from xml.etree import ElementTree
 
@@ -15,8 +18,32 @@ MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge"
 VERSION = re.compile(r"21\.1\.\d+")
 
 
+# Bundled OpenSSL may use the build host's default path.
+LINUX_CA_BUNDLES = (
+    Path("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"),  # Fedora and Freedesktop SDK
+    Path("/etc/ssl/certs/ca-certificates.crt"),                 # Debian and Ubuntu
+    Path("/etc/ssl/cert.pem"),                                # Arch
+    Path("/etc/pki/tls/certs/ca-bundle.crt"),                  # Older Fedora and RHEL
+)
+
+
+def open_maven(path, timeout):
+    bundle = None
+    if sys.platform == "linux" and not any(os.environ.get(key) for key in ("SSL_CERT_FILE", "SSL_CERT_DIR")):
+        bundle = next((path for path in LINUX_CA_BUNDLES if path.is_file()), None)
+    context = ssl.create_default_context(cafile=bundle)
+    try:
+        return urlopen(f"{MAVEN}/{path}", timeout=timeout, context=context)
+    except URLError as error:
+        if isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise RuntimeError(
+                f"Не удалось подтвердить сертификат maven.neoforged.net.\n{error.reason.verify_message}"
+            ) from error
+        raise
+
+
 def versions():
-    with urlopen(f"{MAVEN}/maven-metadata.xml", timeout=20) as response:
+    with open_maven("maven-metadata.xml", timeout=20) as response:
         metadata = ElementTree.fromstring(response.read())
     return sorted(
         (node.text for node in metadata.findall("./versioning/versions/version")
@@ -45,7 +72,7 @@ def install(directory, version):
     with TemporaryDirectory(prefix=".neoforge-", dir=root) as temporary:
         staging = Path(temporary)
         jar = staging / "installer.jar"
-        with urlopen(f"{MAVEN}/{version}/neoforge-{version}-installer.jar", timeout=30) as source:
+        with open_maven(f"{version}/neoforge-{version}-installer.jar", timeout=30) as source:
             with jar.open("wb") as target:
                 shutil.copyfileobj(source, target)
         result = subprocess.run(
