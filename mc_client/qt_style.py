@@ -43,10 +43,13 @@ QWidget#assistantComposer { background: rgba(24, 36, 55, 189); border: 1px solid
 QPlainTextEdit#assistantTranscript, QPlainTextEdit#assistantInput {
     background: transparent; border: 0; color: #e5edf7; font: 13px "Segoe UI";
 }
-QPlainTextEdit#assistantActivity {
-    background: rgba(24, 36, 55, 189);
-    border-radius: 8px;
-    padding: 6px 8px;
+QToolButton#assistantActivityRow {
+    background: transparent; border: 0; border-radius: 4px; padding: 3px 4px; color: #a4b7cf;
+}
+QToolButton#assistantActivityRow:hover { background: #182437; color: #e5edf7; }
+QToolButton#assistantActivityRow:focus { border-bottom: 1px solid #6ccaff; color: #e5edf7; }
+QTreeWidget#assistantActivityTree {
+    background: rgba(24, 36, 55, 189); border: 0; border-radius: 8px; padding: 4px;
 }
 QPlainTextEdit#assistantTranscript { padding: 8px; }
 QPlainTextEdit#assistantInput { padding: 2px 3px; }
