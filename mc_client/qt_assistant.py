@@ -3,18 +3,32 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .assistant import READ, WRITE, ask, permission, validate
+from .qt_editor import paint_background_dots
+
+
+class AssistantInput(QPlainTextEdit):
+    submitted = Signal()
+
+    def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)):
+            self.submitted.emit()
+        else:
+            super().keyPressEvent(event)
 
 
 class Assistant(QWidget):
     def __init__(self, window):
         super().__init__(window)
+        self.setObjectName("assistantPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.window = window
         self.settings = QSettings("Minecraft Server Client", "Assistant")
         self.key = ""
@@ -55,10 +69,19 @@ class Assistant(QWidget):
         self.transcript.setObjectName("assistantTranscript")
         self.transcript.setMaximumBlockCount(1200)
         layout.addWidget(self.transcript, 1)
+        composer = QWidget()
+        composer.setObjectName("assistantComposer")
+        group = QVBoxLayout(composer)
+        group.setContentsMargins(10, 7, 10, 8)
+        group.setSpacing(3)
+        self.message = AssistantInput(placeholderText="Сообщение ассистенту Minecraft")
+        self.message.setObjectName("assistantInput")
+        self.message.setFixedHeight(45)
+        self.message.setTabChangesFocus(True)
+        self.message.submitted.connect(self.submit)
+        group.addWidget(self.message)
         bottom = QHBoxLayout()
-        self.message = QLineEdit(placeholderText="Сообщение ассистенту Minecraft")
-        self.message.returnPressed.connect(self.submit)
-        bottom.addWidget(self.message, 1)
+        bottom.addStretch()
         self.send = QPushButton("Отправить")
         self.send.setObjectName("send")
         self.send.clicked.connect(self.submit)
@@ -67,7 +90,12 @@ class Assistant(QWidget):
         self.cancel.clicked.connect(self.cancel_request)
         self.cancel.setEnabled(False)
         bottom.addWidget(self.cancel)
-        layout.addLayout(bottom)
+        group.addLayout(bottom)
+        layout.addWidget(composer)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        paint_background_dots(self, event.rect())
 
     def provider_changed(self):
         self.settings.setValue("provider", self.provider.currentData())
@@ -155,7 +183,7 @@ class Assistant(QWidget):
         self.transcript.appendPlainText(f"{title} · {content}")
 
     def submit(self):
-        message = self.message.text().strip()
+        message = self.message.toPlainText().strip()
         if self.job or not message:
             return
         if self.scope != self.current_scope():
