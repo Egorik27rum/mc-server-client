@@ -35,7 +35,16 @@ QTreeWidget { background: #0c1320; border: 0; outline: 0; color: #a4b7cf; }
 QTreeWidget::item { height: 32px; border-radius: 5px; }
 QTreeWidget::item:selected { background: #1b293c; color: #e5edf7; }
 QLineEdit { background: #0b111d; border: 1px solid #202e42; border-radius: 4px; padding: 5px 8px; }
-QPlainTextEdit#assistantTranscript { background: rgba(24, 36, 55, 209); border-radius: 8px; padding: 8px; }
+QWidget#assistantPanel {
+    background: qlineargradient(x1:0, y1:0, x2:0.72, y2:1, stop:0 #17243a,
+        stop:0.48 #101a2d, stop:1 #142036);
+}
+QWidget#assistantComposer { background: rgba(24, 36, 55, 189); border: 1px solid #202e42; border-radius: 9px; }
+QPlainTextEdit#assistantTranscript, QPlainTextEdit#assistantInput {
+    background: transparent; border: 0; color: #e5edf7; font: 13px "Segoe UI";
+}
+QPlainTextEdit#assistantTranscript { padding: 8px; }
+QPlainTextEdit#assistantInput { padding: 2px 3px; }
 QComboBox { background: #182437; border: 1px solid #202e42; border-radius: 5px; padding: 5px 8px; }
 QComboBox QAbstractItemView { background: #182437; color: #e5edf7; selection-background-color: #294361; }
 QLineEdit:focus { border-color: #4a7896; }

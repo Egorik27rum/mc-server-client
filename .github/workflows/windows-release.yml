@@ -83,7 +83,7 @@ jobs:
           $uninstall = Start-Process (Join-Path $installDir 'unins000.exe') `
             -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "Uninstall exited with $($uninstall.ExitCode)" }
-      - name: Verify upgrade from v1.2.7
+      - name: Verify upgrade from v1.2.9
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
@@ -95,7 +95,7 @@ jobs:
           }
           $dir = Join-Path $env:RUNNER_TEMP 'Legacy Minecraft Server Client'
           $previous = Join-Path $env:RUNNER_TEMP 'legacy-setup.exe'
-          gh release download v1.2.7 --repo "$env:GITHUB_REPOSITORY" --pattern 'MinecraftServerClient-Setup-x64.exe' --output $previous
+          gh release download v1.2.9 --repo "$env:GITHUB_REPOSITORY" --pattern 'MinecraftServerClient-Setup-x64.exe' --output $previous
           if ($LASTEXITCODE -ne 0) { throw 'Previous Windows Setup download failed' }
           Run-Installer $previous @(('/DIR="{0}"' -f $dir))
           $settings = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/MinecraftServerClient"
@@ -105,7 +105,7 @@ jobs:
           Set-Content (Join-Path $settings 'server.json') $profile
           Run-Installer ./dist/MinecraftServerClient-Setup-x64.exe
           $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MinecraftServerClientQt_is1'
-          if ($entry.'Inno Setup: App Path' -ne $dir -or $entry.DisplayVersion -eq '1.2.7') {
+          if ($entry.'Inno Setup: App Path' -ne $dir -or $entry.DisplayVersion -eq '1.2.9') {
             throw 'Upgrade failed to reuse the existing installation'
           }
           if ((Get-Content (Join-Path $settings 'host.txt')) -ne 'upgrade-test-host' -or
@@ -223,4 +223,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" MinecraftServerClient-Setup-x64.exe MinecraftServerClient-Linux-x86_64.tar.gz MinecraftServerClient-x86_64.AppImage MinecraftServerClient-x86_64.flatpak \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Minecraft Server Client $GITHUB_REF_NAME" \
-            --notes "Windows Setup, Linux AppImage и Flatpak для x86-64."
+            --generate-notes --notes "Windows Setup, Linux AppImage and Flatpak for x86-64."

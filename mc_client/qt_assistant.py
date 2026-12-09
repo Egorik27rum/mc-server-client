@@ -3,18 +3,32 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .assistant import READ, WRITE, ask, permission, validate
+from .qt_editor import paint_background_dots
+
+
+class AssistantInput(QPlainTextEdit):
+    submitted = Signal()
+
+    def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)):
+            self.submitted.emit()
+        else:
+            super().keyPressEvent(event)
 
 
 class Assistant(QWidget):
     def __init__(self, window):
         super().__init__(window)
+        self.setObjectName("assistantPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.window = window
         self.settings = QSettings("Minecraft Server Client", "Assistant")
         self.key = ""
@@ -31,10 +45,13 @@ class Assistant(QWidget):
         layout.setContentsMargins(16, 8, 16, 12)
         top = QHBoxLayout()
         self.provider = QComboBox()
-        for name, value in (("Codex CLI", "codex"), ("Claude Code", "claude"),
-                            ("OpenAI API", "api"), ("Приложение Codex", "app")):
-            self.provider.addItem(name, value)
-        self.provider.setCurrentIndex(max(0, self.provider.findData(self.settings.value("provider", "codex"))))
+        self.provider.addItem("Codex", "codex")
+        self.provider.addItem("Claude Code", "claude")
+        previous = self.settings.value("provider", "codex")
+        if previous in {"api", "app"}:
+            self.settings.setValue("codexConnection", "api" if previous == "api" else "cli")
+            self.settings.setValue("provider", "codex")
+        self.provider.setCurrentIndex(1 if previous == "claude" else 0)
         self.provider.currentIndexChanged.connect(self.provider_changed)
         top.addWidget(self.provider)
         self.mode = QComboBox()
@@ -52,10 +69,19 @@ class Assistant(QWidget):
         self.transcript.setObjectName("assistantTranscript")
         self.transcript.setMaximumBlockCount(1200)
         layout.addWidget(self.transcript, 1)
+        composer = QWidget()
+        composer.setObjectName("assistantComposer")
+        group = QVBoxLayout(composer)
+        group.setContentsMargins(10, 7, 10, 8)
+        group.setSpacing(3)
+        self.message = AssistantInput(placeholderText="Сообщение ассистенту Minecraft")
+        self.message.setObjectName("assistantInput")
+        self.message.setFixedHeight(45)
+        self.message.setTabChangesFocus(True)
+        self.message.submitted.connect(self.submit)
+        group.addWidget(self.message)
         bottom = QHBoxLayout()
-        self.message = QLineEdit(placeholderText="Сообщение ассистенту Minecraft")
-        self.message.returnPressed.connect(self.submit)
-        bottom.addWidget(self.message, 1)
+        bottom.addStretch()
         self.send = QPushButton("Отправить")
         self.send.setObjectName("send")
         self.send.clicked.connect(self.submit)
@@ -64,33 +90,78 @@ class Assistant(QWidget):
         self.cancel.clicked.connect(self.cancel_request)
         self.cancel.setEnabled(False)
         bottom.addWidget(self.cancel)
-        layout.addLayout(bottom)
+        group.addLayout(bottom)
+        layout.addWidget(composer)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        paint_background_dots(self, event.rect())
 
     def provider_changed(self):
         self.settings.setValue("provider", self.provider.currentData())
         self.reset()
 
     def configure(self):
-        if self.provider.currentData() == "api":
-            dialog = QDialog(self)
-            dialog.setWindowTitle("OpenAI API")
-            layout = QFormLayout(dialog)
-            model = QLineEdit(self.settings.value("model", "gpt-5-mini"))
-            key = QLineEdit(self.key, echoMode=QLineEdit.EchoMode.Password)
-            layout.addRow("Модель", model)
-            layout.addRow("Ключ (до закрытия клиента)", key)
-            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
-                                       QDialogButtonBox.StandardButton.Cancel)
-            buttons.accepted.connect(dialog.accept)
-            buttons.rejected.connect(dialog.reject)
-            layout.addRow(buttons)
-            if dialog.exec():
-                self.key = key.text().strip()
-                self.settings.setValue("model", model.text().strip())
-        else:
-            QMessageBox.information(self, "Провайдер",
-                                    "Для установленного CLI выполните вход в терминале. "
-                                    "Прямое подключение к приложению Codex недоступно.")
+        if self.provider.currentData() == "claude":
+            QMessageBox.information(self, "Claude Code", "Выполните вход в Claude Code в терминале.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Подключение Codex")
+        layout = QFormLayout(dialog)
+        connection = QComboBox()
+        connection.addItem("Установленный Codex CLI", "cli")
+        connection.addItem("OpenAI API · ключ", "api")
+        previous = self.settings.value("codexConnection", "cli")
+        connection.setCurrentIndex(1 if previous == "api" else 0)
+        layout.addRow("Способ подключения", connection)
+        cli_fields = QWidget(dialog)
+        cli_layout = QFormLayout(cli_fields)
+        executable = QLineEdit(self.settings.value("codexExecutable", ""))
+        executable.setPlaceholderText("Поиск Codex в PATH")
+        browse = QPushButton("Обзор…")
+
+        def choose_executable():
+            path, _ = QFileDialog.getOpenFileName(dialog, "Исполняемый файл Codex")
+            if path:
+                executable.setText(path)
+
+        browse.clicked.connect(choose_executable)
+        cli_layout.addRow(executable, browse)
+        cli_note = QLabel("Войдите через codex login в терминале.")
+        cli_layout.addRow(cli_note)
+        layout.addRow(cli_fields)
+        api_fields = QWidget(dialog)
+        api_layout = QFormLayout(api_fields)
+        model = QLineEdit(self.settings.value("model", "gpt-5-mini"))
+        key = QLineEdit(self.key, echoMode=QLineEdit.EchoMode.Password)
+        api_layout.addRow("Модель", model)
+        api_layout.addRow("Ключ (до закрытия клиента)", key)
+        layout.addRow(api_fields)
+
+        def update_fields():
+            uses_api = connection.currentData() == "api"
+            cli_fields.setVisible(not uses_api)
+            api_fields.setVisible(uses_api)
+
+        connection.currentIndexChanged.connect(update_fields)
+        update_fields()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                                   QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        if dialog.exec():
+            selected = connection.currentData()
+            path = executable.text().strip()
+            new_model = model.text().strip()
+            new_key = key.text().strip()
+            if (selected != previous or path != self.settings.value("codexExecutable", "")
+                    or new_model != self.settings.value("model", "gpt-5-mini") or new_key != self.key):
+                self.reset()
+            self.key = new_key
+            self.settings.setValue("codexConnection", selected)
+            self.settings.setValue("codexExecutable", path)
+            self.settings.setValue("model", new_model)
 
     def current_scope(self):
         window = self.window
@@ -112,7 +183,7 @@ class Assistant(QWidget):
         self.transcript.appendPlainText(f"{title} · {content}")
 
     def submit(self):
-        message = self.message.text().strip()
+        message = self.message.toPlainText().strip()
         if self.job or not message:
             return
         if self.scope != self.current_scope():
@@ -121,9 +192,13 @@ class Assistant(QWidget):
         self.post("user", message)
         self.message.clear()
         flag = Event()
-        future = self.executor.submit(ask, self.provider.currentData(), self.key,
+        provider = self.provider.currentData()
+        if provider == "codex" and self.settings.value("codexConnection", "cli") == "api":
+            provider = "api"
+        future = self.executor.submit(ask, provider, self.key,
                                       self.settings.value("model", "gpt-5-mini"),
-                                      self.history.copy(), flag)
+                                      self.history.copy(), flag,
+                                      codex_path=self.settings.value("codexExecutable", ""))
         self.set_job(future, flag, "provider")
 
     def set_job(self, future, flag, kind):
