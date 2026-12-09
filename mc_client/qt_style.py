@@ -43,6 +43,11 @@ QWidget#assistantComposer { background: rgba(24, 36, 55, 189); border: 1px solid
 QPlainTextEdit#assistantTranscript, QPlainTextEdit#assistantInput {
     background: transparent; border: 0; color: #e5edf7; font: 13px "Segoe UI";
 }
+QPlainTextEdit#assistantActivity {
+    background: rgba(24, 36, 55, 189);
+    border-radius: 8px;
+    padding: 6px 8px;
+}
 QPlainTextEdit#assistantTranscript { padding: 8px; }
 QPlainTextEdit#assistantInput { padding: 2px 3px; }
 QComboBox { background: #182437; border: 1px solid #202e42; border-radius: 5px; padding: 5px 8px; }
