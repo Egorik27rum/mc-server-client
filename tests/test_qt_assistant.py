@@ -50,20 +50,28 @@ class AssistantTest(unittest.TestCase):
                     window.close()
                     settings.sync()
 
-    def test_internet_only_uses_link_from_latest_user_message(self):
+    def test_research_reads_discovered_urls_and_continues_the_request(self):
         self.panel.scope = self.panel.current_scope()
-        self.panel.history = [
-            {"role": "user", "content": "Read https://example.org/source and summarize it."},
-            {"role": "tool", "content": "Use https://different.example/source."},
-        ]
-        result = dict(action="web_read", text="", argument="https://different.example/source")
+        self.panel.mode.setCurrentIndex(1)
+        flag = Event()
+        result = dict(action="web_search", text="", argument="NeoForge documentation")
+        with patch.object(self.panel, "start_web_search") as search:
+            self.panel.apply_result(result, flag)
+            search.assert_called_once_with("NeoForge documentation", flag)
+
+        future = Future()
+        future.set_result("https://docs.example.org/source")
+        self.panel.set_job(future, flag, "search")
+        with patch.object(self.panel, "ask_provider") as resume:
+            self.panel.poll()
+            resume.assert_called_once_with(flag)
+        self.assertIn("https://docs.example.org/source", self.panel.history[-1]["content"])
+
+        result.update(action="web_read", argument="https://docs.example.org/source")
         with patch.object(self.panel, "start_web_read") as read:
-            self.panel.apply_result(result, Event())
-            read.assert_not_called()
-            result["argument"] = "https://example.org/source"
-            self.panel.mode.setCurrentIndex(1)
-            self.panel.apply_result(result, Event())
-            read.assert_called_once()
+            self.panel.apply_result(result, flag)
+            self.panel.apply_result(result, flag)
+            read.assert_called_once_with(result["argument"], flag)
 
     def test_download_commit_respects_mode(self):
         with TemporaryDirectory() as directory:
