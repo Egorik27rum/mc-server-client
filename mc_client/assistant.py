@@ -50,13 +50,15 @@ def validate(action, argument, content):
 
 
 def executable(name, override=""):
+    flatpak = Path("/.flatpak-info").is_file()
     if override:
         path = Path(override).expanduser()
-        if (not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK)
-                or (os.name == "nt" and path.suffix.lower() != ".exe")):
+        if (not path.is_absolute()
+                or (os.name == "nt" and path.suffix.lower() != ".exe")
+                or (not flatpak and (not path.is_file() or not os.access(path, os.X_OK)))):
             raise ValueError("Укажите абсолютный путь к исполняемому файлу Codex.")
         return [str(path)]
-    if Path("/.flatpak-info").is_file():
+    if flatpak:
         return [name]
     native = shutil.which(name + ".exe" if os.name == "nt" else name)
     if native:
