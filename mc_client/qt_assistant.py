@@ -169,7 +169,7 @@ class Assistant(QWidget):
         try:
             target(url)
         except ValueError:
-            self.activity.summary("Введите корректный публичный HTTPS-адрес.")
+            self.post("tool", "Введите корректный публичный HTTPS-адрес.")
             return
         if self.scope != scope:
             self.reset()

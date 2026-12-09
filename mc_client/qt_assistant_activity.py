@@ -71,7 +71,7 @@ class AssistantActivity(QWidget):
         self.tree.hide()
         self.row.toggled.connect(self.toggle)
         layout.addWidget(self.tree)
-        self.summary("Ожидание запроса")
+        self.hide()
 
     def toggle(self, expanded):
         self.row.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
@@ -83,11 +83,12 @@ class AssistantActivity(QWidget):
             item.setExpanded(not item.isExpanded())
 
     def summary(self, detail):
-        self.row.setText(f"Думаю  ·  {detail}")
+        self.row.setText(detail)
 
     def begin(self, name, category):
         kind, color = TYPES[category]
         item = QTreeWidgetItem([name, kind, ""])
+        item.setData(0, Qt.ItemDataRole.UserRole + 1, category)
         item.setToolTip(0, name)
         item.setForeground(1, QColor(color))
         self.tree.insertTopLevelItem(0, item)
@@ -102,6 +103,7 @@ class AssistantActivity(QWidget):
         output.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         output.setContentsMargins(2, 4, 4, 4)
         self.tree.setItemWidget(detail, 0, output)
+        self.show()
         self.finish(item, "running", "Операция запущена.")
         return item
 
@@ -116,9 +118,25 @@ class AssistantActivity(QWidget):
         output_color = color if state != "done" else item.foreground(1).color().name()
         output.setStyleSheet(f"QLabel {{ color: {output_color}; }}")
         child.setSizeHint(0, output.sizeHint())
-        self.summary(f"{item.text(0)} · {status}")
+        name = item.text(0)
+        category = item.data(0, Qt.ItemDataRole.UserRole + 1)
+        if state == "running":
+            headline = "Думаю…" if category == "request" else f"{name} · выполняется"
+        elif state == "done":
+            headline = {
+                "request": "Получен ответ",
+                "web": "Прочитана страница",
+                "file": "Выполнена операция с файлом",
+                "console": "Выполнена операция Minecraft",
+            }[category]
+            if name.startswith("/"):
+                headline = f"Отправлена команда {name}"
+        else:
+            headline = f"{name} · {status.lower()}"
+        self.summary(headline)
 
     def clear(self):
         self.tree.clear()
         self.row.setChecked(False)
-        self.summary("Ожидание запроса")
+        self.row.setText("")
+        self.hide()
