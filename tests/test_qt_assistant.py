@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mc_client.qt_window import MainWindow
@@ -69,14 +70,50 @@ class AssistantTest(unittest.TestCase):
             output = os.path.join(directory, "selected.txt")
             self.panel.mode.setCurrentIndex(1)
             self.panel.download_path = output
+            self.panel.start_operation("Скачивание", "file")
             self.panel.complete_download(b"sample")
             self.assertFalse(os.path.exists(output))
             self.panel.mode.setCurrentIndex(2)
             self.panel.download_path = output
+            self.panel.start_operation("Скачивание", "file")
             self.panel.complete_download(b"sample")
             with open(output, "rb") as source:
                 self.assertEqual(source.read(), b"sample")
-            self.assertIn("6 ", self.panel.activity.toPlainText())
+            self.assertIn("6", self.panel.activity.tree.topLevelItem(0).child(0).data(0, Qt.ItemDataRole.UserRole))
+
+    def test_operation_disclosure_keyboard_and_secret_filter(self):
+        view = self.panel.activity
+        self.panel.start_operation("Состояние", "console")
+        self.panel.finish_operation("done", self.panel.output_detail("running"))
+        self.panel.start_operation("Чтение", "file")
+        output = "enable-rcon=true\nrcon.password=sensitive-value\npvp=false"
+        self.panel.finish_operation("done", self.panel.output_detail(output))
+        QTest.keyClick(view.row, Qt.Key.Key_Return)
+        self.assertTrue(view.tree.isVisible())
+        newest = view.tree.topLevelItem(0)
+        older = view.tree.topLevelItem(1)
+        self.assertIn("pvp=false", newest.child(0).data(0, Qt.ItemDataRole.UserRole))
+        self.assertNotIn("sensitive-value", newest.child(0).data(0, Qt.ItemDataRole.UserRole))
+        self.assertIn("running", older.child(0).data(0, Qt.ItemDataRole.UserRole))
+        view.tree.setCurrentItem(newest)
+        QTest.keyClick(view.tree, Qt.Key.Key_Space)
+        self.assertTrue(newest.isExpanded())
+        self.assertFalse(older.isExpanded())
+        self.panel.reset()
+        self.assertEqual(view.tree.topLevelItemCount(), 0)
+        self.assertFalse(view.tree.isVisible())
+
+    def test_models_use_separate_settings_and_existing_api_value(self):
+        with TemporaryDirectory() as directory:
+            self.panel.settings = QSettings(os.path.join(directory, "assistant.ini"), QSettings.Format.IniFormat)
+            self.panel.settings.setValue("model", "existing-api")
+            self.assertEqual(self.panel.model_selection("codex"), "")
+            self.assertEqual(self.panel.model_selection("claude"), "")
+            self.panel.settings.setValue("codexModel", "custom-codex")
+            self.panel.settings.setValue("claudeModel", "sonnet")
+            self.assertEqual(self.panel.model_selection("api"), "existing-api")
+            self.assertEqual(self.panel.model_selection("codex"), "custom-codex")
+            self.assertEqual(self.panel.model_selection("claude"), "sonnet")
 
     def test_visibility_transitions(self):
         self.assertTrue(self.panel.isVisible())

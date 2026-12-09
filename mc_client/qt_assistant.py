@@ -11,8 +11,9 @@ from PySide6.QtWidgets import (
     QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from .assistant import READ, WRITE, ask, permission, validate
+from .assistant import READ, WRITE, ask, permission, valid_model_id, validate
 from .assistant_web import DOWNLOAD_LIMIT, fetch, read_page, target
+from .qt_assistant_activity import AssistantActivity
 from .qt_assistant_skills import SkillSelection
 from .qt_editor import paint_background_dots
 
@@ -78,25 +79,8 @@ class Assistant(QWidget):
         self.transcript.setObjectName("assistantTranscript")
         self.transcript.setMaximumBlockCount(1200)
         layout.addWidget(self.transcript, 1)
-        activity_row = QHBoxLayout()
-        thinking = QPushButton("▸  Думаю")
-        thinking.setCheckable(True)
-        self.stage = QLabel()
-        self.stage.setTextFormat(Qt.TextFormat.PlainText)
-        activity_row.addWidget(thinking)
-        activity_row.addWidget(self.stage, 1)
-        layout.addLayout(activity_row)
-        self.activity = QPlainTextEdit(readOnly=True)
-        self.activity.setObjectName("assistantActivity")
-        self.activity.setMaximumHeight(90)
-        self.activity.setMaximumBlockCount(30)
-        self.activity.hide()
-
-        def toggle_activity(visible):
-            thinking.setText("▾  Думаю" if visible else "▸  Думаю")
-            self.activity.setVisible(visible)
-
-        thinking.toggled.connect(toggle_activity)
+        self.activity = AssistantActivity()
+        self.operation = None
         layout.addWidget(self.activity)
         composer = QWidget()
         composer.setObjectName("assistantComposer")
@@ -125,9 +109,31 @@ class Assistant(QWidget):
         group.addLayout(bottom)
         layout.addWidget(composer)
 
-    def event_status(self, summary):
-        self.stage.setText(summary)
-        self.activity.appendPlainText(summary)
+    def start_operation(self, name, category):
+        self.operation = self.activity.begin(name, category)
+
+    def finish_operation(self, state, detail):
+        if self.operation is not None:
+            self.activity.finish(self.operation, state, detail)
+            self.operation = None
+
+    @staticmethod
+    def output_detail(output):
+        # Only known server output shapes are copied into activity. Command
+        # echoes, arbitrary config/log text, URLs and provider internals can
+        # contain secrets in formats no generic scrubber can recognize.
+        statuses = {"running", "stopped", "Running", "NotRunning", "Starting"}
+        if output in statuses:
+            return f"Состояние Minecraft · {output}"
+        safe = []
+        for line in output.splitlines():
+            if re.fullmatch(r"(?:online-mode|pvp|white-list|enable-command-block)=(?:true|false)", line):
+                safe.append(line)
+            elif re.fullmatch(r"(?:max-players|view-distance|simulation-distance)=[0-9]{1,3}", line):
+                safe.append(line)
+            if len(safe) == 6:
+                break
+        return "\n".join(safe + [f"Получено символов · {len(output)}"])
 
     def user_web_url(self, url):
         for item in reversed(self.history):
@@ -161,7 +167,7 @@ class Assistant(QWidget):
         try:
             target(url)
         except ValueError:
-            self.event_status("Введите корректный публичный HTTPS-адрес.")
+            self.activity.summary("Введите корректный публичный HTTPS-адрес.")
             return
         if self.scope != scope:
             self.reset()
@@ -176,13 +182,13 @@ class Assistant(QWidget):
                 return
             self.download_path = Path(path)
             flag = Event()
-            self.event_status("Скачивание выбранного файла…")
+            self.start_operation("Скачивание", "file")
             self.set_job(self.executor.submit(fetch, url, DOWNLOAD_LIMIT, flag), flag, "download")
         else:
             self.start_web_read(url, Event())
 
     def start_web_read(self, url, flag):
-        self.event_status("Чтение публичной страницы…")
+        self.start_operation("Чтение публичной страницы", "web")
         self.set_job(self.executor.submit(read_page, url, flag), flag, "web")
 
     def complete_download(self, data):
@@ -190,14 +196,14 @@ class Assistant(QWidget):
         self.download_path = None
         if (path is None or not self.isVisible()
                 or permission(self.mode.currentData(), "web_download") == "deny"):
-            self.event_status("Сохранение отменено.")
+            self.finish_operation("cancelled", "Файл не сохранён.")
             return
         output = QSaveFile(str(path))
         if (not output.open(QIODevice.OpenModeFlag.WriteOnly) or output.write(data) != len(data)
                 or not output.commit()):
-            self.event_status("Не удалось сохранить файл.")
+            self.finish_operation("error", "Не удалось сохранить файл.")
             return
-        self.event_status(f"Файл сохранён · {len(data)} байт")
+        self.finish_operation("done", f"Сохранено байт · {len(data)}")
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -207,9 +213,53 @@ class Assistant(QWidget):
         self.settings.setValue("provider", self.provider.currentData())
         self.reset()
 
+    def model_selection(self, provider):
+        key, default = {"codex": ("codexModel", ""), "api": ("model", "gpt-5-mini"),
+                        "claude": ("claudeModel", "")}[provider]
+        return self.settings.value(key, default)
+
+    def model_field(self, provider, choices=()):
+        field = QComboBox()
+        field.setEditable(True)
+        field.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        field.addItems(choices)
+        field.setEditText(self.model_selection(provider))
+        field.lineEdit().setPlaceholderText(
+            "По умолчанию · gpt-5-mini" if provider == "api" else "По умолчанию")
+        field.setAccessibleName("Модель")
+        return field
+
+    def connection_buttons(self, dialog, layout, fields):
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                                   QDialogButtonBox.StandardButton.Cancel)
+
+        def accept():
+            if not all(valid_model_id(field.currentText().strip()) for field in fields):
+                QMessageBox.warning(dialog, "Модель", "Введите корректный идентификатор модели.")
+                return
+            dialog.accept()
+
+        buttons.accepted.connect(accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+
+    def configure_claude(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Подключение Claude Code")
+        layout = QFormLayout(dialog)
+        model = self.model_field("claude", ("sonnet", "opus", "haiku"))
+        layout.addRow("Модель", model)
+        layout.addRow(QLabel("Выполните вход в Claude Code в терминале."))
+        self.connection_buttons(dialog, layout, (model,))
+        if dialog.exec():
+            selected = model.currentText().strip()
+            if selected != self.model_selection("claude"):
+                self.reset()
+                self.settings.setValue("claudeModel", selected)
+
     def configure(self):
         if self.provider.currentData() == "claude":
-            QMessageBox.information(self, "Claude Code", "Выполните вход в Claude Code в терминале.")
+            self.configure_claude()
             return
         dialog = QDialog(self)
         dialog.setWindowTitle("Подключение Codex")
@@ -233,12 +283,14 @@ class Assistant(QWidget):
 
         browse.clicked.connect(choose_executable)
         cli_layout.addRow(executable, browse)
+        cli_model = self.model_field("codex", ("gpt-6.2-sol", "gpt-6.2-astra"))
+        cli_layout.addRow("Модель", cli_model)
         cli_note = QLabel("В Windows используется также Codex из установленного приложения.")
         cli_layout.addRow(cli_note)
         layout.addRow(cli_fields)
         api_fields = QWidget(dialog)
         api_layout = QFormLayout(api_fields)
-        model = QLineEdit(self.settings.value("model", "gpt-5-mini"))
+        model = self.model_field("api", ("gpt-5-mini",))
         key = QLineEdit(self.key, echoMode=QLineEdit.EchoMode.Password)
         api_layout.addRow("Модель", model)
         api_layout.addRow("Ключ (до закрытия клиента)", key)
@@ -251,23 +303,22 @@ class Assistant(QWidget):
 
         connection.currentIndexChanged.connect(update_fields)
         update_fields()
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
-                                   QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addRow(buttons)
+        self.connection_buttons(dialog, layout, (cli_model, model))
         if dialog.exec():
             selected = connection.currentData()
             path = executable.text().strip()
-            new_model = model.text().strip()
+            new_model = model.currentText().strip()
+            new_cli_model = cli_model.currentText().strip()
             new_key = key.text().strip()
             if (selected != previous or path != self.settings.value("codexExecutable", "")
-                    or new_model != self.settings.value("model", "gpt-5-mini") or new_key != self.key):
+                    or new_model != self.model_selection("api")
+                    or new_cli_model != self.model_selection("codex") or new_key != self.key):
                 self.reset()
             self.key = new_key
             self.settings.setValue("codexConnection", selected)
             self.settings.setValue("codexExecutable", path)
             self.settings.setValue("model", new_model)
+            self.settings.setValue("codexModel", new_cli_model)
 
     def current_scope(self):
         window = self.window
@@ -282,10 +333,12 @@ class Assistant(QWidget):
         self.snapshots.clear()
         self.transcript.clear()
         self.activity.clear()
-        self.stage.clear()
+        self.operation = None
         self.download_path = None
 
     def post(self, role, content):
+        if self.key:
+            content = content.replace(self.key, "[скрыто]")
         self.history.append({"role": role, "content": content})
         self.history = self.history[-12:]
         title = {"user": "Вы", "assistant": "Ассистент", "tool": "Клиент"}[role]
@@ -305,10 +358,9 @@ class Assistant(QWidget):
         if provider == "codex" and self.settings.value("codexConnection", "cli") == "api":
             provider = "api"
         skills = self.skills.instructions()
-        self.event_status("Запрос отправлен провайдеру" + (
-            f" · навыков: {len(skills)}" if skills else "") + "…")
+        self.start_operation("Запрос к провайдеру", "request")
         future = self.executor.submit(ask, provider, self.key,
-                                      self.settings.value("model", "gpt-5-mini"),
+                                      self.model_selection(provider),
                                       self.history.copy(), flag,
                                       codex_path=self.settings.value("codexExecutable", ""), skills=skills)
         self.set_job(future, flag, "provider")
@@ -324,7 +376,7 @@ class Assistant(QWidget):
             flag.set()
             future.cancel()
             self.download_path = None
-            self.event_status("Запрос отменён.")
+            self.finish_operation("cancelled", "Отменено пользователем.")
             self.post("tool", "Запрос отменён.")
 
     def poll(self):
@@ -343,17 +395,19 @@ class Assistant(QWidget):
         try:
             result = future.result()
         except ValueError as error:
-            self.event_status("Операция завершилась ошибкой.")
+            self.finish_operation("error", "Операция завершилась ошибкой.")
             if kind == "download":
                 self.download_path = None
             # Provider errors can contain credential material in exception details.
-            if kind == "provider" and type(error) is not ValueError:
+            if kind in {"web", "download"}:
+                self.post("tool", "Не удалось получить публичный HTTPS-ответ.")
+            elif kind == "provider" and type(error) is not ValueError:
                 self.post("tool", "Провайдер вернул некорректный ответ.")
             else:
                 self.post("tool", str(error))
             return
         except Exception:
-            self.event_status("Операция завершилась ошибкой.")
+            self.finish_operation("error", "Операция завершилась ошибкой.")
             if kind in {"web", "download"}:
                 self.download_path = None
                 self.post("tool", "Не удалось получить публичный HTTPS-ответ.")
@@ -363,21 +417,19 @@ class Assistant(QWidget):
             return
         if kind == "web":
             host, body = result
-            self.event_status(f"Страница прочитана · {len(body)} знаков")
+            self.finish_operation("done", f"Получено символов · {len(body)}")
             self.post("tool", f"Публичный источник {host}\n{body}")
         elif kind == "download":
             self.complete_download(result[2])
         elif kind == "provider":
-            self.event_status("Ответ получен.")
+            self.finish_operation("done", f"Ответ получен · {len(result['reply'])} символов")
             self.post("assistant", result["reply"])
             self.apply_result(result, flag)
         else:
             argument, snapshot, output = result
             if snapshot is not None:
                 self.snapshots[argument] = snapshot
-            public_status = output if output in {"running", "stopped", "Running", "NotRunning"} else ""
-            self.event_status(f"Состояние Minecraft · {public_status}" if public_status else
-                              f"Операция завершена · {len(output)} знаков вывода")
+            self.finish_operation("done", self.output_detail(output))
             self.post("tool", output)
 
     def apply_result(self, result, flag):
@@ -387,14 +439,14 @@ class Assistant(QWidget):
         mode = self.mode.currentData()
         decision = permission(mode, action)
         if decision == "deny":
-            self.event_status("Действие заблокировано правилами доступа.")
+            self.activity.summary("Действие заблокировано правилами доступа.")
             self.post("tool", "Действие заблокировано правилами доступа.")
             return
         scope = self.scope
         if decision == "confirm":
-            self.event_status("Ожидание подтверждения…")
+            self.activity.summary("Ожидание подтверждения")
             if not self.confirm_action(action, argument, content):
-                self.event_status("Действие отклонено.")
+                self.activity.summary("Действие отклонено")
                 self.post("tool", "Пользователь отклонил действие.")
                 return
         if (scope != self.current_scope() or flag.is_set() or not self.isVisible()
@@ -412,32 +464,46 @@ class Assistant(QWidget):
             if self.user_web_url(argument):
                 self.start_web_read(argument, flag)
             else:
-                self.event_status("Адрес должен быть указан в сообщении пользователя.")
+                self.activity.summary("Адрес должен быть указан в сообщении пользователя.")
             return
         connection, session, files = scope
-        self.event_status(f"Операция Minecraft · {action}")
+        labels = {"status": "Состояние сервера", "logs": "Журнал Minecraft", "read": "Чтение файла",
+                  "list": "Список файлов", "save": "Сохранение файла", "command": "Команда Minecraft",
+                  "start": "Запуск сервера", "stop": "Остановка сервера", "restart": "Перезапуск сервера"}
         if action == "logs" and (session is not None or files is not None):
-            self.post("tool", self.window.output.toPlainText()[-12000:])
+            self.start_operation(labels[action], "console")
+            output = self.window.output.toPlainText()[-12000:]
+            self.finish_operation("done", self.output_detail(output))
+            self.post("tool", output)
         elif action in {"read", "list", "save"} and files is not None:
+            self.start_operation(labels[action], "file")
             snapshot = self.snapshots.get(argument)
             self.set_job(self.executor.submit(self.file_action, files, action, argument, content,
                                               snapshot), flag, "tool")
         elif session is not None and action in {"status", "command", "start", "stop", "restart"}:
+            self.start_operation(labels[action], "console")
             self.set_job(self.executor.submit(self.remote_action, session, action, argument),
                          flag, "tool")
         elif connection is not None and session is None and hasattr(connection, "process") and action in {
             "status", "command", "start", "stop", "restart"
         }:
             if action == "status":
-                self.post("tool", connection.process.state().name)
+                self.start_operation(labels[action], "console")
+                output = connection.process.state().name
+                self.finish_operation("done", self.output_detail(output))
+                self.post("tool", output)
             else:
                 button = self.window.send if action == "command" else self.window.server_buttons.get(action)
                 if button and button.isEnabled():
+                    self.start_operation(labels[action], "console")
                     connection.run(action, argument)
+                    self.finish_operation("done", "Запрос передан локальному серверу.")
                     self.post("tool", "Запрос передан локальному серверу.")
                 else:
+                    self.activity.summary("Действие недоступно в текущем состоянии сервера.")
                     self.post("tool", "Действие недоступно в текущем состоянии сервера.")
         else:
+            self.activity.summary("Профиль Minecraft не подключён.")
             self.post("tool", "Подключите профиль Minecraft.")
 
     def confirm_action(self, action, argument, content):
