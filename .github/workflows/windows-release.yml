@@ -2,7 +2,7 @@ name: Client installers
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', '1.4.2']
   workflow_dispatch:
 
 permissions:
@@ -226,7 +226,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" MinecraftServerClient-Setup-x64.exe MinecraftServerClient-Linux-x86_64.tar.gz MinecraftServerClient-x86_64.AppImage MinecraftServerClient-x86_64.flatpak \
-            --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Minecraft Server Client $GITHUB_REF_NAME" \
-            --generate-notes --notes "Windows Setup, Linux AppImage and Flatpak for x86-64."
+          assets=(MinecraftServerClient-Setup-x64.exe MinecraftServerClient-Linux-x86_64.tar.gz
+                  MinecraftServerClient-x86_64.AppImage MinecraftServerClient-x86_64.flatpak)
+          if [[ "$GITHUB_REF_NAME" == 1.4.2 ]]; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Minecraft Server Client $GITHUB_REF_NAME" \
+              --generate-notes --notes "Windows Setup, Linux AppImage and Flatpak for x86-64."
+          fi
