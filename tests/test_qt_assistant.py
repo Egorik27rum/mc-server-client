@@ -83,6 +83,12 @@ class AssistantTest(unittest.TestCase):
 
     def test_operation_disclosure_keyboard_and_secret_filter(self):
         view = self.panel.activity
+        self.assertFalse(view.isVisible())
+        self.panel.start_operation("Запрос к провайдеру", "request")
+        self.assertTrue(view.isVisible())
+        self.assertEqual(view.row.text(), "Думаю…")
+        self.panel.finish_operation("done", "Ответ получен")
+        self.assertEqual(view.row.text(), "Получен ответ")
         self.panel.start_operation("Состояние", "console")
         self.panel.finish_operation("done", self.panel.output_detail("running"))
         self.panel.start_operation("Чтение", "file")
@@ -102,6 +108,7 @@ class AssistantTest(unittest.TestCase):
         self.panel.reset()
         self.assertEqual(view.tree.topLevelItemCount(), 0)
         self.assertFalse(view.tree.isVisible())
+        self.assertFalse(view.isVisible())
 
     def test_models_use_separate_settings_and_existing_api_value(self):
         with TemporaryDirectory() as directory:
